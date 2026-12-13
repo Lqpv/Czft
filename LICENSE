@@ -1,0 +1,53 @@
+Czft — License
+==============
+
+Copyright (c) 2026 Lqpv. All rights reserved.
+
+This license covers Czft: the app (`Czft.exe`), its engine (`engine/`), the mod `carloader.dll` and its source
+(`loader/`), the tools, their source code in this repository, and their art.
+
+
+العربية (ملخص)
+---------------
+
+- مسموح: تنزّل الإصدارات الرسمية من https://github.com/Lqpv/Czft
+  وتستخدمها مجاناً لنفسك، وتقرأ الكود المصدري. والملفات اللي تطلعها بالبرنامج من مودلاتك لك.
+- ممنوع بدون إذن مكتوب من صاحب البرنامج:
+  - تعيد نشر البرنامج أو المود أو ترفعهم في مكان ثاني أو تحطهم في حزمة مودات.
+  - تبيعهم أو تستخدمهم في شي تجاري.
+  - تعدّلهم وتنشر النسخة المعدّلة.
+  - تاخذ من الكود وتحطه في مشروع ثاني.
+- البرنامج "كما هو" بدون أي ضمان، وصاحبه مو مسؤول عن أي ضرر.
+- إذا اختلف هذا الملخص عن النص الإنجليزي تحت، النص الإنجليزي هو المعتمد.
+
+
+English
+-------
+
+1. Grant. You may download official releases from https://github.com/Lqpv/Czft
+   and use them, free of charge, for your own personal, non-commercial use. You
+   may read the source code. The files you make with Czft from your own models
+   are yours.
+
+2. Restrictions. Without prior written permission from the copyright holder you
+   may not:
+   a. redistribute, re-upload or mirror the software, or include it in a mod
+      pack or any other bundle;
+   b. sell it, or use it in or for anything commercial;
+   c. modify it and distribute the modified version;
+   d. copy any part of its source code into another project.
+
+3. Links. You may link to https://github.com/Lqpv/Czft.
+
+4. Third parties. GTA VI and its names belong to their owners. Czft is not
+   affiliated with or endorsed by them, nor by the authors of larp, VODKA or
+   Blender. The game file format notes Czft was built from are from vicerpf
+   (MIT License, Ethan Aldrich). You are responsible for having the right to
+   use the models you convert.
+
+5. No warranty. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+   EXPRESS OR IMPLIED. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY
+   CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM OR IN CONNECTION WITH THE
+   SOFTWARE OR ITS USE.
+
+6. Breach. This license ends at once if you break its terms.

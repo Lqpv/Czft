@@ -1,0 +1,1153 @@
+// Czft.exe: puts a car model from Blender (glb, gltf, fbx, obj, blend) into the game in the place of one of its cars.
+// Drop the model on the window: Czft measures it, ranks the game's cars by how close they are in size, shows it
+// fitted on the one picked, and converts it to that car's _hi.zft (and puts it in the game's mods\carloader).
+// The work is done by engine\carconv.py (with Blender's own Python and Blender in the background).
+//
+// Updates itself from the GitHub releases (https://github.com/Lqpv/Czft/releases): downloads the release zip,
+// checks it against the SHA-256 GitHub gives for it, and puts its files over these ones (data\ is kept).
+//
+// One borderless window, painted by hand. Built with the C# compiler that comes with Windows (.NET Framework 4.x):
+// see build.cmd. Copyright (c) 2026 Lqpv, see LICENSE.
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+[assembly: AssemblyTitle("Czft")]
+[assembly: AssemblyProduct("Czft")]
+[assembly: AssemblyCompany("Lqpv")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 Lqpv")]
+[assembly: AssemblyDescription("Czft: car models from Blender into the game (larp / VODKA). By Lqpv")]
+[assembly: AssemblyVersion(Czft.App.AppVersion + ".0")]
+[assembly: AssemblyFileVersion(Czft.App.AppVersion + ".0")]
+
+namespace Czft
+{
+    class Release
+    {
+        public string Tag, ZipUrl, ZipName, ZipSha256;
+        public System.Version Version;
+    }
+
+    class Hot
+    {
+        public string Id;
+        public RectangleF Rect;
+        public Action Do;
+    }
+
+    class App : Form
+    {
+        public const string AppVersion = "1.0.0";
+        const string Repo = "Lqpv/Czft";
+        const string Name_ = "Czft";
+        const float W = 1000, H = 640;
+
+        static readonly string AppDir = Path.GetDirectoryName(Application.ExecutablePath);
+        static readonly string EngineDir = Path.Combine(AppDir, "engine");
+        static string DataDir = Path.Combine(AppDir, "data");
+        static string SettingsFile { get { return Path.Combine(DataDir, "settings.json"); } }
+
+        // settings
+        string python = "", blender = "", game = "", bin = "";
+        bool install = true;
+
+        // what is on screen
+        string model, work, status = "", hover;
+        string measures = "";
+        readonly List<Dictionary<string, object>> cars = new List<Dictionary<string, object>>();
+        int selected = -1, scroll;
+        bool flip;
+        Image side, three;
+        string lastFile;
+
+        Release latest;
+        bool busy;
+        int percent = -1;
+        float scale = 1, spin;
+        readonly List<Hot> hots = new List<Hot>();
+        readonly Timer anim = new Timer { Interval = 30 };
+        readonly Dictionary<string, Font> fonts = new Dictionary<string, Font>();
+        readonly JavaScriptSerializer json = new JavaScriptSerializer();
+
+        [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] static extern bool ReleaseCapture();
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
+
+        [STAThread]
+        static void Main(string[] args)
+        {
+            try { SetProcessDPIAware(); } catch { }
+            ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; // TLS 1.2
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            var app = new App(args.Contains("--updated"));
+            string file = args.FirstOrDefault(a => !a.StartsWith("--") && File.Exists(a));
+            if (file != null) app.Shown += delegate { app.Open(file); };
+            Application.Run(app);
+        }
+
+        App(bool updated)
+        {
+            CleanOldExe();
+            PickDataDir();
+            ReadSettings();
+
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Color.FromArgb(20, 18, 28);
+            Text = Name_ + " " + AppVersion + " - By Lqpv";
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            using (var g = CreateGraphics()) scale = g.DpiX / 96f;
+            ClientSize = new Size((int)(W * scale), (int)(H * scale));
+            anim.Tick += delegate { spin = (spin + 0.012f) % 1f; Invalidate(); };
+
+            AllowDrop = true;
+            DragEnter += delegate(object s, DragEventArgs e) { if (!busy && e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
+            DragDrop += delegate(object s, DragEventArgs e)
+            {
+                var files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                if (files != null && files.Length > 0 && !busy) Open(files[0]);
+            };
+
+            status = updated ? string.Format("تحدّث البرنامج إلى v{0}", AppVersion) : Missing() ?? "اسحب ملف الموتر على النافذة، أو اضغط على المربع وتختاره";
+            Shown += delegate { CheckForUpdates(false); };
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.Style |= 0x20000 | 0x80000; // minimize box, system menu: the taskbar button can minimize and restore
+                cp.ClassStyle |= 0x20000;      // drop shadow
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try { int round = 2; DwmSetWindowAttribute(Handle, 33, ref round, 4); } catch { } // rounded corners (Windows 11)
+        }
+
+        // ---- Drawing helpers (logical 1000x640 units, mirrored: the window reads right to left) -----------------
+        static Color A(int a, int r, int g, int b) { return Color.FromArgb(a, r, g, b); }
+        static readonly Color Violet = Color.FromArgb(124, 92, 255), Pink = Color.FromArgb(255, 92, 168);
+        static readonly Color Amber = Color.FromArgb(255, 180, 70);
+
+        Font F(float px, bool bold)
+        {
+            string key = px + (bold ? "b" : "");
+            Font f;
+            if (!fonts.TryGetValue(key, out f)) fonts[key] = f = new Font("Segoe UI", px, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+            return f;
+        }
+
+        static RectangleF M(float x, float y, float w, float h) { return new RectangleF(W - x - w, y, w, h); }
+
+        static GraphicsPath Round(RectangleF r, float rad)
+        {
+            var p = new GraphicsPath();
+            float d = Math.Min(rad * 2, Math.Min(r.Width, r.Height));
+            if (d <= 0) { p.AddRectangle(r); return p; }
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        static void Fill(Graphics g, RectangleF r, float rad, Color c)
+        {
+            using (var p = Round(r, rad)) using (var b = new SolidBrush(c)) g.FillPath(b, p);
+        }
+
+        static void Grad(Graphics g, RectangleF r, float rad, Color a, Color b, float angle)
+        {
+            using (var p = Round(r, rad)) using (var br = new LinearGradientBrush(r, a, b, angle)) g.FillPath(br, p);
+        }
+
+        static void Border(Graphics g, RectangleF r, float rad, Color c, float width = 1f, bool dashed = false)
+        {
+            using (var p = Round(r, rad)) using (var pen = new Pen(c, width))
+            {
+                if (dashed) pen.DashPattern = new[] { 5f, 4f };
+                g.DrawPath(pen, p);
+            }
+        }
+
+        // align: 0 start (right), 1 centre, 2 end (left). ltr: text that runs left to right (names, paths).
+        static void Txt(Graphics g, string text, Font f, Color c, RectangleF r, int align = 0, bool wrap = false, bool ltr = false)
+        {
+            using (var sf = new StringFormat())
+            using (var b = new SolidBrush(c))
+            {
+                if (!ltr) sf.FormatFlags |= StringFormatFlags.DirectionRightToLeft;
+                int a = align;
+                if (ltr && a != 1) a = 2 - a;
+                sf.Alignment = a == 0 ? StringAlignment.Near : a == 1 ? StringAlignment.Center : StringAlignment.Far;
+                sf.LineAlignment = wrap ? StringAlignment.Near : StringAlignment.Center;
+                if (!wrap) sf.FormatFlags |= StringFormatFlags.NoWrap;
+                sf.Trimming = ltr ? StringTrimming.EllipsisPath : StringTrimming.EllipsisCharacter;
+                g.DrawString(text, f, b, r, sf);
+            }
+        }
+
+        void AddHot(string id, RectangleF r, Action a) { hots.Add(new Hot { Id = id, Rect = r, Do = a }); }
+        bool Hov(string id) { return hover == id; }
+
+        // The logo: a car's side on the gradient tile (also drawn for the icon by build.cmd's helper).
+        public static void DrawLogo(Graphics g, RectangleF r)
+        {
+            using (var p = Round(r, r.Width * 0.26f))
+            using (var b = new LinearGradientBrush(r, Violet, Pink, 45f))
+                g.FillPath(b, p);
+            float u = r.Width / 34f, x = r.X, y = r.Y;
+            using (var body = new GraphicsPath())
+            {
+                body.AddLines(new[] {
+                    new PointF(x + 5 * u, y + 22 * u), new PointF(x + 5 * u, y + 18.5f * u), new PointF(x + 8 * u, y + 16.5f * u),
+                    new PointF(x + 12 * u, y + 15.5f * u), new PointF(x + 15.5f * u, y + 11.5f * u), new PointF(x + 22 * u, y + 11.5f * u),
+                    new PointF(x + 25.5f * u, y + 15.5f * u), new PointF(x + 28.5f * u, y + 16.5f * u), new PointF(x + 29 * u, y + 22 * u) });
+                body.CloseFigure();
+                using (var wb = new SolidBrush(Color.White)) g.FillPath(wb, body);
+            }
+            using (var glass = new SolidBrush(Color.FromArgb(150, 110, 220))) g.FillPolygon(glass, new[] {
+                new PointF(x + 14 * u, y + 15.5f * u), new PointF(x + 16.3f * u, y + 13 * u), new PointF(x + 21.3f * u, y + 13 * u), new PointF(x + 23.6f * u, y + 15.5f * u) });
+            using (var tyre = new SolidBrush(Color.FromArgb(30, 22, 46)))
+            using (var rim = new SolidBrush(Color.FromArgb(255, 214, 80)))
+            {
+                foreach (float cx in new[] { 10.5f, 23.5f })
+                {
+                    g.FillEllipse(tyre, x + (cx - 3.6f) * u, y + (22 - 3.6f) * u, 7.2f * u, 7.2f * u);
+                    g.FillEllipse(rim, x + (cx - 1.6f) * u, y + (22 - 1.6f) * u, 3.2f * u, 3.2f * u);
+                }
+            }
+        }
+
+        // ---- Painting -----------------------------------------------------------------------------------------
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.ScaleTransform(scale, scale);
+            hots.Clear();
+            DrawBackground(g);
+            DrawModelCard(g);
+            DrawCarList(g);
+            DrawSwitches(g);
+            DrawMainButton(g);
+            DrawPreview(g);
+            DrawTopBar(g);
+            DrawFooter(g);
+        }
+
+        void DrawBackground(Graphics g)
+        {
+            var body = new RectangleF(0, 0, W, H);
+            using (var b = new LinearGradientBrush(body, Color.Black, Color.Black, 35f))
+            {
+                b.InterpolationColors = new ColorBlend
+                {
+                    Colors = new[] { Color.FromArgb(28, 20, 52), Color.FromArgb(92, 44, 110), Color.FromArgb(176, 78, 118), Color.FromArgb(232, 146, 92) },
+                    Positions = new[] { 0f, 0.45f, 0.75f, 1f }
+                };
+                g.FillRectangle(b, body);
+            }
+            using (var b = new LinearGradientBrush(body, A(225, 14, 12, 22), A(120, 14, 12, 22), 180f)) g.FillRectangle(b, body);
+        }
+
+        void DrawTopBar(Graphics g)
+        {
+            using (var b = new SolidBrush(A(170, 12, 11, 18))) g.FillRectangle(b, 0, 0, W, 60);
+            DrawLogo(g, M(20, 13, 34, 34));
+            Txt(g, Name_, F(21, true), Color.White, M(62, 10, 64, 40), 0, false, true);
+            Txt(g, "By Lqpv", F(13, false), A(170, 255, 255, 255), M(126, 12, 80, 40), 0, false, true);
+
+            Color dot; string pill; Action act;
+            Pill(out dot, out pill, out act);
+            var pr = M(640, 15, 180, 30);
+            Fill(g, pr, 15, Hov("pill") ? A(190, 30, 26, 44) : A(150, 0, 0, 0));
+            Border(g, pr, 15, A(act != null ? 80 : 30, 255, 255, 255));
+            using (var b = new SolidBrush(dot)) g.FillEllipse(b, pr.Right - 22, pr.Y + 11, 8, 8);
+            Txt(g, pill, F(13, true), Color.White, new RectangleF(pr.X + 8, pr.Y, pr.Width - 36, pr.Height), 0);
+            if (act != null) AddHot("pill", pr, act);
+
+            var sr = M(832, 13, 34, 34);
+            if (Hov("settings")) Fill(g, sr, 8, A(30, 255, 255, 255));
+            DrawGear(g, sr);
+            AddHot("settings", sr, ShowSettings);
+
+            var mr = M(874, 13, 34, 34);
+            if (Hov("min")) Fill(g, mr, 8, A(30, 255, 255, 255));
+            using (var pen = new Pen(A(220, 255, 255, 255), 1.4f)) g.DrawLine(pen, mr.X + 11, mr.Y + 17, mr.X + 23, mr.Y + 17);
+            AddHot("min", mr, () => { WindowState = FormWindowState.Minimized; });
+
+            var cr = M(916, 13, 34, 34);
+            if (Hov("close")) Fill(g, cr, 8, Color.FromArgb(196, 43, 28));
+            using (var pen = new Pen(A(230, 255, 255, 255), 1.4f))
+            {
+                g.DrawLine(pen, cr.X + 12, cr.Y + 12, cr.X + 22, cr.Y + 22);
+                g.DrawLine(pen, cr.X + 22, cr.Y + 12, cr.X + 12, cr.Y + 22);
+            }
+            AddHot("close", cr, Close);
+        }
+
+        static void DrawGear(Graphics g, RectangleF r)
+        {
+            float cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
+            using (var pen = new Pen(A(220, 255, 255, 255), 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            {
+                for (int i = 0; i < 8; i++)
+                {
+                    double a = i * Math.PI / 4;
+                    g.DrawLine(pen, cx + (float)Math.Cos(a) * 6.5f, cy + (float)Math.Sin(a) * 6.5f, cx + (float)Math.Cos(a) * 9.5f, cy + (float)Math.Sin(a) * 9.5f);
+                }
+                g.DrawEllipse(pen, cx - 6.5f, cy - 6.5f, 13, 13);
+                g.DrawEllipse(pen, cx - 2.5f, cy - 2.5f, 5, 5);
+            }
+        }
+
+        void DrawFooter(Graphics g)
+        {
+            using (var b = new SolidBrush(A(215, 9, 8, 13))) g.FillRectangle(b, 0, 612, W, 28);
+            var lr = M(20, 612, 640, 28);
+            var fc = Hov("bin") ? Color.White : A(150, 255, 255, 255);
+            Txt(g, "مجلد اللعبة:", F(12, true), fc, M(20, 612, 84, 28), 0);
+            if (bin == "") Txt(g, "ما انحدد، اضغط هنا", F(12, false), Amber, M(104, 612, 556, 28), 0);
+            else Txt(g, bin, F(12, false), fc, M(104, 612, 556, 28), 0, false, true);
+            AddHot("bin", lr, BrowseBin);
+            var gr = M(700, 612, 280, 28);
+            Txt(g, "Czft v" + AppVersion + "  ·  By Lqpv  ·  GitHub", F(12, false), Hov("github") ? Color.White : A(150, 255, 255, 255), gr, 2, false, true);
+            AddHot("github", gr, () => { try { Process.Start("https://github.com/" + Repo); } catch { } });
+        }
+
+        void Step(Graphics g, float x, float y, string n, string text)
+        {
+            var c = M(x, y, 22, 22);
+            Grad(g, c, 11, Violet, Pink, 45f);
+            Txt(g, n, F(12, true), Color.White, c, 1, false, true);
+            Txt(g, text, F(14, true), Color.White, M(x + 30, y - 2, 300, 26));
+        }
+
+        void DrawModelCard(Graphics g)
+        {
+            Step(g, 24, 74, "1", "الموتر");
+            var r = M(24, 102, 344, 84);
+            bool hot = Hov("model");
+            Fill(g, r, 12, hot ? A(215, 40, 36, 56) : A(185, 16, 15, 24));
+            Border(g, r, 12, model == null ? A(hot ? 150 : 90, 255, 255, 255) : A(hot ? 60 : 28, 255, 255, 255), 1.2f, model == null);
+            if (model == null)
+            {
+                Txt(g, "اسحب ملف الموتر هنا، أو اضغط وتختاره", F(15, true), Color.White, M(40, 114, 312, 28), 1);
+                Txt(g, "glb  ·  gltf  ·  fbx  ·  obj  ·  blend", F(13, false), A(160, 255, 255, 255), M(40, 146, 312, 24), 1, false, true);
+            }
+            else
+            {
+                Txt(g, Path.GetFileName(model), F(15, true), Color.White, M(40, 112, 312, 26), 0, false, true);
+                Txt(g, measures == "" ? "..." : measures, F(13, false), Amber, M(40, 140, 312, 22));
+                Txt(g, "اضغط هنا أو اسحب ملف ثاني عشان تغيّره", F(12, false), A(140, 255, 255, 255), M(40, 160, 312, 20));
+            }
+            AddHot("model", r, () => { if (!busy) PickModel(); });
+        }
+
+        const int Rows = 7;
+        const float RowH = 27;
+
+        void DrawCarList(Graphics g)
+        {
+            Step(g, 24, 198, "2", "السيارة اللي يركب مكانها");
+            Txt(g, "الأقرب مقاس فوق", F(12, false), A(150, 255, 255, 255), M(250, 198, 118, 22), 2);
+            var box = M(24, 226, 344, Rows * RowH + 12);
+            Fill(g, box, 12, A(185, 16, 15, 24));
+            Border(g, box, 12, A(28, 255, 255, 255));
+            if (cars.Count == 0)
+            {
+                Txt(g, model == null ? "تطلع هنا السيارات بعد ما تحط الموتر" : busy ? "أقيس الموتر..." : "-", F(13, false), A(150, 255, 255, 255), box, 1);
+                return;
+            }
+            scroll = Math.Max(0, Math.Min(scroll, cars.Count - Rows));
+            for (int i = 0; i < Rows && scroll + i < cars.Count; i++)
+            {
+                int k = scroll + i;
+                var c = cars[k];
+                var r = M(30, 232 + i * RowH, 332, RowH - 2);
+                string id = "car" + k;
+                if (k == selected) Grad(g, r, 8, A(200, 124, 92, 255), A(200, 255, 92, 168), 0f);
+                else if (Hov(id)) Fill(g, r, 8, A(30, 255, 255, 255));
+                Txt(g, (string)c["name"], F(14, k == selected), Color.White, M(42, r.Y, 150, r.Height), 0, false, true);
+                double diff = Convert.ToDouble(c["diff"]) * 1000;
+                string info = string.Format("فرق {0:0} ملم  ·  {1} أبواب", diff, c["doors"]);
+                Txt(g, info, F(12, false), k == selected ? Color.White : A(170, 255, 255, 255), M(190, r.Y, 166, r.Height), 2);
+                int pick = k;
+                AddHot(id, r, () => { if (!busy && pick != selected) { selected = pick; Prep(); } });
+            }
+            if (cars.Count > Rows)
+            {
+                float track = Rows * RowH, thumb = track * Rows / cars.Count, top = 232 + (track - thumb) * scroll / (cars.Count - Rows);
+                Fill(g, M(362, 232, 3, track), 1.5f, A(25, 255, 255, 255));
+                Fill(g, M(362, top, 3, thumb), 1.5f, A(120, 255, 255, 255));
+            }
+        }
+
+        void Switch(Graphics g, string id, float y, string text, string sub, bool on, Action toggle)
+        {
+            var r = M(24, y, 344, 30);
+            var t = M(24, y + 5, 40, 20);
+            if (on) Grad(g, t, 10, Violet, Pink, 0f); else Fill(g, t, 10, A(60, 255, 255, 255));
+            float kx = on ? t.X + 2 : t.Right - 18;
+            using (var b = new SolidBrush(Color.White)) g.FillEllipse(b, kx, t.Y + 2, 16, 16);
+            Txt(g, text, F(14, false), Hov(id) ? Color.White : A(225, 255, 255, 255), M(74, y, 160, 30));
+            if (sub != null) Txt(g, sub, F(11, false), A(140, 255, 255, 255), M(234, y, 134, 30), 2);
+            AddHot(id, r, toggle);
+        }
+
+        void DrawSwitches(Graphics g)
+        {
+            Step(g, 24, 434, "3", "التحويل");
+            Switch(g, "flip", 460, "اقلب الأمام والخلف", "إذا طلع مقلوب", flip, () => { if (!busy) { flip = !flip; if (work != null && selected >= 0) Prep(); } });
+            Switch(g, "install", 490, "ركّبها في اللعبة", "mods\\carloader", install, () => { if (!busy) { install = !install; SaveSettings(); } });
+        }
+
+        void DrawMainButton(Graphics g)
+        {
+            var br = M(24, 528, 344, 52);
+            bool ready = !busy && work != null && side != null;
+            if (busy) Fill(g, br, 10, A(255, 64, 62, 78));
+            else if (!ready) Fill(g, br, 10, A(70, 255, 255, 255));
+            else
+            {
+                using (var p = Round(br, 10))
+                using (var b = new LinearGradientBrush(br, Hov("main") ? Color.FromArgb(235, 235, 240) : Color.White, Hov("main") ? Color.FromArgb(205, 205, 212) : Color.FromArgb(222, 222, 228), 90f))
+                    g.FillPath(b, p);
+            }
+            string label = busy ? (percent >= 0 ? "يشتغل...  " + percent + "%" : "يشتغل...") : "حوّل";
+            Txt(g, label, F(20, true), busy || !ready ? A(200, 255, 255, 255) : Color.FromArgb(20, 18, 28), br, 1);
+            if (ready) AddHot("main", br, Build);
+
+            var track = M(24, 586, 344, 4);
+            if (busy)
+            {
+                Fill(g, track, 2, A(40, 255, 255, 255));
+                if (percent >= 0) Grad(g, M(24 + 344 * (1 - percent / 100f), 586, Math.Max(4, 344 * percent / 100f), 4), 2, Violet, Pink, 0f);
+                else
+                {
+                    float seg = 90, pos = spin * (344 + seg) - seg, a = Math.Max(0, pos), bnd = Math.Min(344, pos + seg);
+                    if (bnd > a) Fill(g, M(24 + a, 586, bnd - a, 4), 2, Color.FromArgb(120, 200, 255));
+                }
+            }
+            else if (lastFile != null)
+            {
+                var or = M(24, 590, 344, 20);
+                Txt(g, "افتح مكان الملف", F(12, true), Hov("open") ? Color.White : Amber, or, 1);
+                AddHot("open", or, () => { try { Process.Start("explorer.exe", "/select,\"" + lastFile + "\""); } catch { } });
+            }
+        }
+
+        void DrawPreview(Graphics g)
+        {
+            var card = M(392, 74, 584, 530);
+            Fill(g, card, 16, A(230, 14, 13, 20));
+            Border(g, card, 16, A(34, 255, 255, 255));
+            if (side == null && three == null)
+            {
+                DrawHero(g, card);
+                return;
+            }
+            DrawImage(g, side, M(404, 86, 560, 228));
+            DrawImage(g, three, M(404, 320, 560, 228));
+            Txt(g, "موترك (برتقالي صبغ، أسود بلاستيك، أزرق فاتح زجاج) فوق سيارة اللعبة (أزرق). العجلات لازم تجي في الفتحات.",
+                F(12, false), A(160, 255, 255, 255), M(404, 552, 560, 18), 1);
+            Txt(g, status, F(14, false), A(235, 255, 255, 255), M(404, 572, 560, 26), 1);
+        }
+
+        static void DrawImage(Graphics g, Image img, RectangleF r)
+        {
+            Fill(g, r, 10, A(255, 51, 51, 51));
+            if (img == null) return;
+            float s = Math.Min(r.Width / img.Width, r.Height / img.Height);
+            float w = img.Width * s, h = img.Height * s;
+            var state = g.Save();
+            using (var p = Round(r, 10)) g.SetClip(p);
+            g.DrawImage(img, r.X + (r.Width - w) / 2, r.Y + (r.Height - h) / 2, w, h);
+            g.Restore(state);
+        }
+
+        // The preview card before a model is in: the name, what it does, and the three steps.
+        void DrawHero(Graphics g, RectangleF card)
+        {
+            var tr = new RectangleF(card.X + 24, card.Y + 34, card.Width - 48, 96);
+            using (var path = new GraphicsPath())
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            using (var b = new LinearGradientBrush(tr, Color.FromArgb(196, 170, 255), Color.FromArgb(255, 170, 110), 0f))
+            {
+                path.AddString(Name_, new FontFamily("Segoe UI"), (int)FontStyle.Bold, 84, tr, sf);
+                using (var shadow = (GraphicsPath)path.Clone())
+                {
+                    shadow.Transform(new Matrix(1, 0, 0, 1, 0, 3));
+                    using (var sb = new SolidBrush(A(90, 0, 0, 0))) g.FillPath(sb, shadow);
+                }
+                g.FillPath(b, path);
+            }
+            Txt(g, "حوّل موترك من بلندر إلى سيارة في اللعبة", F(18, false), A(235, 255, 255, 255), new RectangleF(card.X, card.Y + 132, card.Width, 30), 1);
+            Txt(g, "By Lqpv", F(13, false), A(150, 255, 255, 255), new RectangleF(card.X, card.Y + 162, card.Width, 22), 1, false, true);
+
+            string[][] steps = {
+                new[] { "اسحب الموتر", "glb أو fbx أو obj أو blend: يقيسه ويشيل عجلاته" },
+                new[] { "اختار السيارة", "يرتب سيارات اللعبة من الأقرب مقاس ويعطيك معاينة" },
+                new[] { "اضغط حوّل", "يطلع ملف اللعبة ويركّبه في mods\\carloader" } };
+            for (int i = 0; i < 3; i++)
+            {
+                float y = card.Y + 214 + i * 76;
+                var r = new RectangleF(card.X + 60, y, card.Width - 120, 64);
+                Fill(g, r, 12, A(150, 30, 28, 44));
+                Border(g, r, 12, A(26, 255, 255, 255));
+                var n = new RectangleF(r.Right - 52, y + 14, 36, 36);
+                Grad(g, n, 18, Violet, Pink, 45f);
+                Txt(g, (i + 1).ToString(), F(17, true), Color.White, n, 1, false, true);
+                Txt(g, steps[i][0], F(16, true), Color.White, new RectangleF(r.X + 16, y + 8, r.Width - 84, 26));
+                Txt(g, steps[i][1], F(13, false), A(170, 255, 255, 255), new RectangleF(r.X + 16, y + 32, r.Width - 84, 24));
+            }
+            Txt(g, status, F(14, false), A(235, 255, 255, 255), new RectangleF(card.X + 20, card.Bottom - 40, card.Width - 40, 28), 1);
+        }
+
+        // The pill in the top bar: where things stand, and an action when there is one (the update).
+        void Pill(out Color dot, out string text, out Action act)
+        {
+            act = null;
+            if (busy) { dot = Color.FromArgb(120, 200, 255); text = "يشتغل"; }
+            else if (latest != null && latest.Version > ParseVersion(AppVersion) && latest.ZipUrl != null)
+            {
+                dot = Color.FromArgb(255, 190, 70); text = "حدّث إلى " + latest.Tag; act = UpdateApp;
+            }
+            else if (Missing() != null) { dot = Color.FromArgb(240, 90, 90); text = "ناقص إعداد"; act = ShowSettings; }
+            else { dot = Color.FromArgb(90, 220, 120); text = "جاهز"; }
+        }
+
+        // ---- Mouse --------------------------------------------------------------------------------------------
+        Hot HotAt(Point p)
+        {
+            var q = new PointF(p.X / scale, p.Y / scale);
+            for (int i = hots.Count - 1; i >= 0; i--) if (hots[i].Rect.Contains(q)) return hots[i];
+            return null;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            var h = HotAt(e.Location);
+            string id = h == null ? null : h.Id;
+            Cursor = h == null ? Cursors.Default : Cursors.Hand;
+            if (id != hover) { hover = id; Invalidate(); }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (hover != null) { hover = null; Invalidate(); }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            var h = HotAt(e.Location);
+            if (h != null) { h.Do(); Invalidate(); return; }
+            if (e.Y < 60 * scale) { ReleaseCapture(); SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero); } // drag by the top bar
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (cars.Count <= Rows) return;
+            scroll = Math.Max(0, Math.Min(cars.Count - Rows, scroll - Math.Sign(e.Delta)));
+            Invalidate();
+        }
+
+        void Say(string text)
+        {
+            if (InvokeRequired) { BeginInvoke(new Action<string>(Say), text); return; }
+            status = text;
+            Invalidate();
+        }
+
+        void SetBusy(bool on)
+        {
+            if (InvokeRequired) { BeginInvoke(new Action<bool>(SetBusy), on); return; }
+            busy = on;
+            if (on) percent = -1;
+            anim.Enabled = on;
+            UseWaitCursor = on;
+            Invalidate();
+        }
+
+        DialogResult Ask(string text, MessageBoxButtons buttons = MessageBoxButtons.OK, MessageBoxIcon icon = MessageBoxIcon.None)
+        {
+            return MessageBox.Show(this, text, Name_, buttons, icon, MessageBoxDefaultButton.Button1, MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
+        }
+
+        // ---- Settings -----------------------------------------------------------------------------------------
+        // data\ beside the program; when that folder cannot be written, %LOCALAPPDATA%\Czft.
+        static void PickDataDir()
+        {
+            try
+            {
+                Directory.CreateDirectory(DataDir);
+                string probe = Path.Combine(DataDir, ".write");
+                File.WriteAllText(probe, "");
+                File.Delete(probe);
+            }
+            catch
+            {
+                DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Czft");
+                Directory.CreateDirectory(DataDir);
+            }
+        }
+
+        static string Get(Dictionary<string, object> s, string k)
+        {
+            object v;
+            return s != null && s.TryGetValue(k, out v) && v is string ? (string)v : "";
+        }
+
+        void ReadSettings()
+        {
+            Dictionary<string, object> s = null;
+            try { if (File.Exists(SettingsFile)) s = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(SettingsFile, Encoding.UTF8)); }
+            catch { }
+            python = Get(s, "python"); blender = Get(s, "blender"); game = Get(s, "game"); bin = Get(s, "bin");
+            object inst;
+            if (s != null && s.TryGetValue("install", out inst) && inst is bool) install = (bool)inst;
+            bool changed = false;
+            if (!File.Exists(blender)) { blender = FindBlender(); changed |= blender != ""; }
+            if (!IsGameDir(game)) { game = FindGameDir(); changed |= game != ""; }
+            if (!IsBinDir(bin)) { bin = FindBinDir(); changed |= bin != ""; }
+            if (changed) SaveSettings();
+        }
+
+        void SaveSettings()
+        {
+            var s = new Dictionary<string, object>();
+            s["python"] = python; s["blender"] = blender; s["game"] = game; s["bin"] = bin; s["install"] = install;
+            try { File.WriteAllText(SettingsFile, json.Serialize(s), new UTF8Encoding(false)); } catch { }
+        }
+
+        // What is missing before a model can go in, or null.
+        string Missing()
+        {
+            if (!File.Exists(blender)) return "ما لقيت بلندر: نزّله (4.2 أو أحدث) أو حدد مكانه من الإعدادات (الترس فوق)";
+            if (!IsGameDir(game)) return "حدد مجلد ملفات اللعبة (فيه levels.rpf) من الإعدادات (الترس فوق)";
+            if (Python() == null) return "ما لقيت بايثون: حدده من الإعدادات";
+            return null;
+        }
+
+        static bool IsGameDir(string d)
+        {
+            return !string.IsNullOrEmpty(d) && File.Exists(Path.Combine(d, "levels.rpf")) && File.Exists(Path.Combine(d, "game_scarlett_master.exe"));
+        }
+
+        static bool IsBinDir(string d) { return !string.IsNullOrEmpty(d) && File.Exists(Path.Combine(d, "vodka.exe")); }
+
+        static string FindBlender()
+        {
+            foreach (var root in new[] { Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) })
+            {
+                try
+                {
+                    var bf = Path.Combine(root, "Blender Foundation");
+                    if (!Directory.Exists(bf)) continue;
+                    var found = Directory.GetDirectories(bf).Select(d => Path.Combine(d, "blender.exe")).Where(File.Exists)
+                        .OrderByDescending(f => ParseVersion(Path.GetFileName(Path.GetDirectoryName(f)).Replace("Blender", "").Trim())).FirstOrDefault();
+                    if (found != null) return found;
+                }
+                catch { }
+            }
+            try
+            {
+                var steam = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), @"Steam\steamapps\common\Blender\blender.exe");
+                if (File.Exists(steam)) return steam;
+            }
+            catch { }
+            return "";
+        }
+
+        // Folders near the program, then near the larp folder ManualVI knows (its settings.txt), two levels down.
+        static IEnumerable<string> NearDirs()
+        {
+            var starts = new List<string>();
+            var up = new DirectoryInfo(AppDir);
+            for (int i = 0; i < 3 && up != null; i++, up = up.Parent) starts.Add(up.FullName);
+            try
+            {
+                var mv = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"ManualVI\settings.txt");
+                if (File.Exists(mv))
+                    foreach (var line in File.ReadAllLines(mv, Encoding.UTF8))
+                        if (line.StartsWith("LarpDir=") && Directory.Exists(line.Substring(8)))
+                        {
+                            starts.Insert(0, line.Substring(8));
+                            var p = Directory.GetParent(line.Substring(8));
+                            if (p != null) starts.Insert(1, p.FullName);
+                            if (p != null && p.Parent != null) starts.Insert(2, p.Parent.FullName);
+                        }
+            }
+            catch { }
+            foreach (var s in starts)
+            {
+                yield return s;
+                string[] subs;
+                try { subs = Directory.GetDirectories(s); } catch { continue; }
+                foreach (var a in subs)
+                {
+                    yield return a;
+                    string[] subs2;
+                    try { subs2 = Directory.GetDirectories(a); } catch { continue; }
+                    foreach (var b in subs2) yield return b;
+                }
+            }
+        }
+
+        static string FindGameDir() { return NearDirs().FirstOrDefault(IsGameDir) ?? ""; }
+        static string FindBinDir() { return NearDirs().FirstOrDefault(IsBinDir) ?? ""; }
+
+        // Python: the one in the settings, else Blender's own (every Blender comes with one), else one on PATH.
+        string Python()
+        {
+            if (File.Exists(python)) return python;
+            try
+            {
+                if (File.Exists(blender))
+                {
+                    var own = Directory.GetDirectories(Path.GetDirectoryName(blender))
+                        .Select(d => Path.Combine(d, @"python\bin\python.exe")).Where(File.Exists).OrderByDescending(f => f).FirstOrDefault();
+                    if (own != null) return own;
+                }
+            }
+            catch { }
+            foreach (var p in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+            {
+                try { var f = Path.Combine(p.Trim(), "python.exe"); if (File.Exists(f) && f.IndexOf("WindowsApps", StringComparison.OrdinalIgnoreCase) < 0) return f; }
+                catch { }
+            }
+            return null;
+        }
+
+        void BrowseBin()
+        {
+            if (busy) return;
+            using (var d = new FolderBrowserDialog { Description = "اختار مجلد اللعبة اللي فيه vodka.exe (Larp\\bin)" })
+            {
+                if (IsBinDir(bin)) d.SelectedPath = bin;
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                string dir = d.SelectedPath;
+                if (!IsBinDir(dir) && IsBinDir(Path.Combine(dir, "bin"))) dir = Path.Combine(dir, "bin");
+                if (!IsBinDir(dir)) { Ask("ما لقيت vodka.exe في هالمجلد"); return; }
+                bin = dir;
+                SaveSettings();
+            }
+        }
+
+        // The settings window: same colours as the main one.
+        void ShowSettings()
+        {
+            if (busy) return;
+            var f = new Form
+            {
+                Text = "الإعدادات", RightToLeft = RightToLeft.Yes, RightToLeftLayout = true, Font = new Font("Segoe UI", 10f),
+                FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false,
+                StartPosition = FormStartPosition.CenterParent, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(14), BackColor = Color.FromArgb(24, 22, 34), ForeColor = Color.White
+            };
+            var t = new TableLayoutPanel { ColumnCount = 3, AutoSize = true, Dock = DockStyle.Fill };
+            var blB = Row(t, "بلندر (blender.exe):", blender, "blender.exe|blender.exe", false);
+            var gmB = Row(t, "ملفات اللعبة (levels.rpf):", game, null, true);
+            var binB = Row(t, "مجلد vodka.exe:", bin, null, true);
+            var pyB = Row(t, "بايثون (اختياري):", python, "python.exe|python.exe", false);
+            var note = new Label { AutoSize = true, ForeColor = Color.FromArgb(170, 170, 185), Margin = new Padding(3, 10, 3, 6),
+                Text = "بايثون فاضي = يستخدم بايثون اللي مع بلندر. البيانات وملفات الشغل في:\r\n" + DataDir };
+            t.Controls.Add(new Label()); t.Controls.Add(note); t.Controls.Add(new Label());
+            var ok = Btn("احفظ"); ok.DialogResult = DialogResult.OK;
+            t.Controls.Add(new Label()); t.Controls.Add(ok);
+            f.Controls.Add(t);
+            f.AcceptButton = ok;
+            if (f.ShowDialog(this) == DialogResult.OK)
+            {
+                blender = blB.Text.Trim(); game = gmB.Text.Trim(); python = pyB.Text.Trim();
+                string b = binB.Text.Trim();
+                if (!IsBinDir(b) && IsBinDir(Path.Combine(b, "bin"))) b = Path.Combine(b, "bin");
+                bin = b;
+                SaveSettings();
+                Say(Missing() ?? (model == null ? "انحفظت الإعدادات. اسحب ملف الموتر عشان نبدأ" : "انحفظت الإعدادات"));
+            }
+            Invalidate();
+        }
+
+        static Button Btn(string text)
+        {
+            var b = new Button { Text = text, AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(46, 42, 64), ForeColor = Color.White, Padding = new Padding(8, 2, 8, 2) };
+            b.FlatAppearance.BorderColor = Color.FromArgb(90, 84, 120);
+            return b;
+        }
+
+        TextBox Row(TableLayoutPanel t, string label, string value, string filter, bool folder)
+        {
+            var box = new TextBox { Width = 520, Text = value, BackColor = Color.FromArgb(36, 33, 50), ForeColor = Color.White, BorderStyle = BorderStyle.FixedSingle, RightToLeft = RightToLeft.No };
+            var btn = Btn("...");
+            btn.Click += delegate
+            {
+                if (folder)
+                {
+                    using (var d = new FolderBrowserDialog()) if (d.ShowDialog(this) == DialogResult.OK) box.Text = d.SelectedPath;
+                }
+                else
+                {
+                    using (var d = new OpenFileDialog { Filter = filter }) if (d.ShowDialog(this) == DialogResult.OK) box.Text = d.FileName;
+                }
+            };
+            t.Controls.Add(new Label { Text = label, AutoSize = true, Margin = new Padding(3, 8, 3, 3) });
+            t.Controls.Add(box);
+            t.Controls.Add(btn);
+            return box;
+        }
+
+        // ---- The steps ----------------------------------------------------------------------------------------
+        void PickModel()
+        {
+            using (var f = new OpenFileDialog { Filter = "مودل سيارة|*.glb;*.gltf;*.fbx;*.obj;*.blend|كل الملفات|*.*", Title = "اختار ملف الموتر" })
+                if (f.ShowDialog(this) == DialogResult.OK) Open(f.FileName);
+        }
+
+        void Open(string file)
+        {
+            if (busy) return;
+            string missing = Missing();
+            if (missing != null) { Say(missing); Ask(missing); return; }
+            model = file;
+            work = null; measures = ""; cars.Clear(); selected = -1; scroll = 0; flip = false; lastFile = null;
+            side = three = null;
+            Run(new[] { "probe", file }, r =>
+            {
+                work = (string)r["work"];
+                measures = string.Format("قاعدة العجلات {0} م  ·  العرض {1} م  ·  {2} أبواب", r["wheelbase"], r["track"], r["doors"]);
+                foreach (var o in (ArrayList)r["cars"]) cars.Add((Dictionary<string, object>)o);
+                selected = cars.Count > 0 ? 0 : -1;
+                Prep();
+            });
+        }
+
+        void Prep()
+        {
+            if (work == null || selected < 0 || busy) return;
+            var args = new List<string> { "prep", work, (string)cars[selected]["name"] };
+            if (flip) args.Add("--flip");
+            lastFile = null;
+            Run(args.ToArray(), r =>
+            {
+                var shots = (ArrayList)r["previews"];
+                side = LoadImage((string)shots[0]);
+                three = LoadImage((string)shots[1]);
+                Say("شيك على الصور: إذا الموتر مقلوب شغّل «اقلب الأمام والخلف». إذا تمام اضغط حوّل");
+            });
+        }
+
+        void Build()
+        {
+            if (work == null || busy) return;
+            var args = new List<string> { "build", work };
+            if (install)
+            {
+                if (!IsBinDir(bin)) { BrowseBin(); if (!IsBinDir(bin)) return; }
+                args.Add("--install"); args.Add(bin);
+            }
+            Run(args.ToArray(), r =>
+            {
+                lastFile = (string)r["file"];
+                string car = (string)r["car"];
+                if (r.ContainsKey("installed"))
+                {
+                    Say("خلص، وانحط في اللعبة مكان " + car + ". شغّل اللعبة وطلّعها من منيو.");
+                    Ask("خلص التحويل وانحطت في اللعبة مكان " + car + ".\r\n\r\nشغّل اللعبة وطلّع " + car + " من منيو.\r\n\r\n" + r["installed"]);
+                }
+                else
+                {
+                    Say("خلص: " + Path.GetFileName(lastFile) + ". حطه في mods\\carloader مع carloader.dll");
+                    Ask("خلص التحويل:\r\n" + lastFile + "\r\n\r\nحطه في mods\\carloader مع carloader.dll");
+                }
+            });
+        }
+
+        static Image LoadImage(string path)
+        {
+            try { return Image.FromStream(new MemoryStream(File.ReadAllBytes(path))); } catch { return null; }
+        }
+
+        // ---- The engine ---------------------------------------------------------------------------------------
+        // Runs engine\carconv.py: @P <percent> <text> lines move the bar, @R <json> is the result, @E <text> an error.
+        void Run(string[] args, Action<Dictionary<string, object>> done)
+        {
+            string py = Python();
+            if (py == null) { Ask("ما لقيت بايثون: حدده من الإعدادات"); return; }
+            SetBusy(true);
+            var psi = new ProcessStartInfo
+            {
+                FileName = py, UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
+                WorkingDirectory = DataDir,
+            };
+            var sb = new StringBuilder("-I \"" + Path.Combine(EngineDir, "carconv.py") + "\"");
+            foreach (var a in args) sb.Append(" \"").Append(a.Replace("\"", "")).Append('"');
+            psi.Arguments = sb.ToString();
+            psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            psi.EnvironmentVariables["CZFT_DATA"] = DataDir;
+            Dictionary<string, object> result = null;
+            string error = null;
+            var tail = new List<string>();
+            var log = new StringBuilder();
+            Process p;
+            try { p = new Process { StartInfo = psi, EnableRaisingEvents = true }; p.Start(); }
+            catch (Exception e)
+            {
+                SetBusy(false);
+                Ask("ما قدرت أشغّل بايثون: " + e.Message);
+                return;
+            }
+            DataReceivedEventHandler onLine = (s, e) =>
+            {
+                if (e.Data == null) return;
+                string line = e.Data;
+                lock (log) log.AppendLine(line);
+                BeginInvoke(new Action(() =>
+                {
+                    if (line.StartsWith("@P "))
+                    {
+                        int sp = line.IndexOf(' ', 3), pct;
+                        if (sp > 0 && int.TryParse(line.Substring(3, sp - 3), out pct)) percent = Math.Max(0, Math.Min(100, pct));
+                        Say(sp > 0 ? line.Substring(sp + 1) : line);
+                    }
+                    else if (line.StartsWith("@R "))
+                    {
+                        try { result = json.Deserialize<Dictionary<string, object>>(line.Substring(3)); } catch (Exception ex) { error = ex.Message; }
+                    }
+                    else if (line.StartsWith("@E ")) error = line.Substring(3);
+                    else { tail.Add(line); if (tail.Count > 12) tail.RemoveAt(0); }
+                }));
+            };
+            p.OutputDataReceived += onLine;
+            p.ErrorDataReceived += onLine;
+            p.Exited += delegate
+            {
+                p.WaitForExit(); // the last lines
+                BeginInvoke(new Action(() => BeginInvoke(new Action(() =>
+                {
+                    try { lock (log) File.WriteAllText(Path.Combine(DataDir, "last-run.log"), log.ToString(), Encoding.UTF8); } catch { }
+                    SetBusy(false);
+                    if (error == null && result == null) error = "وقف بدون نتيجة:\r\n" + string.Join("\r\n", tail.ToArray());
+                    if (error != null)
+                    {
+                        Say("صار خطأ: " + error.Split('\n')[0]);
+                        Ask(error + "\r\n\r\nالتفاصيل في: " + Path.Combine(DataDir, "last-run.log"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    done(result);
+                    Invalidate();
+                }))));
+            };
+            p.BeginOutputReadLine();
+            p.BeginErrorReadLine();
+        }
+
+        // ---- GitHub -------------------------------------------------------------------------------------------
+        static System.Version ParseVersion(string text)
+        {
+            System.Version v;
+            if (text != null && System.Version.TryParse(text.TrimStart('v', 'V'), out v)) return v;
+            return new System.Version(0, 0, 0);
+        }
+
+        static WebClient Client()
+        {
+            var c = new WebClient();
+            c.Headers[HttpRequestHeader.UserAgent] = "Czft-App/" + AppVersion;
+            c.Encoding = Encoding.UTF8;
+            return c;
+        }
+
+        static string Sha(object digest)
+        {
+            string d = digest as string;
+            if (d != null && d.StartsWith("sha256:") && d.Length == 71) return d.Substring(7).ToLowerInvariant();
+            return "";
+        }
+
+        static bool IsZip(string name) { return name.StartsWith("Czft-", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase); }
+
+        // The API first; when it refuses (its limit is 60 asks an hour from one address) the release page,
+        // which is not limited and lists the same files and SHA-256s.
+        static Release GetLatest()
+        {
+            try { return GetLatestApi(); }
+            catch (WebException apiError)
+            {
+                try { return GetLatestPage(); }
+                catch (Exception) { throw apiError; }
+            }
+        }
+
+        static Release GetLatestApi()
+        {
+            string text;
+            using (var c = Client())
+            {
+                c.Headers[HttpRequestHeader.Accept] = "application/vnd.github+json";
+                text = c.DownloadString("https://api.github.com/repos/" + Repo + "/releases/latest");
+            }
+            var r = (Dictionary<string, object>)new JavaScriptSerializer().DeserializeObject(text);
+            var rel = new Release { Tag = (string)r["tag_name"] };
+            rel.Version = ParseVersion(rel.Tag);
+            foreach (var o in (object[])r["assets"])
+            {
+                var a = (Dictionary<string, object>)o;
+                string name = (string)a["name"];
+                object digest;
+                a.TryGetValue("digest", out digest);
+                if (IsZip(name)) { rel.ZipName = name; rel.ZipUrl = (string)a["browser_download_url"]; rel.ZipSha256 = Sha(digest); }
+            }
+            return rel;
+        }
+
+        static Release GetLatestPage()
+        {
+            var q = (HttpWebRequest)WebRequest.Create("https://github.com/" + Repo + "/releases/latest");
+            q.UserAgent = "Czft-App/" + AppVersion;
+            q.AllowAutoRedirect = false;
+            string where;
+            using (var r = (HttpWebResponse)q.GetResponse()) where = r.Headers["Location"] ?? "";
+            int at = where.IndexOf("/releases/tag/", StringComparison.Ordinal);
+            if (at < 0) throw new WebException("no latest release");
+            string tag = Uri.UnescapeDataString(where.Substring(at + 14));
+            string html;
+            using (var c = Client()) html = c.DownloadString("https://github.com/" + Repo + "/releases/expanded_assets/" + Uri.EscapeDataString(tag));
+            var rel = new Release { Tag = tag, Version = ParseVersion(tag) };
+            var links = System.Text.RegularExpressions.Regex.Matches(html, "href=\"(/" + System.Text.RegularExpressions.Regex.Escape(Repo) + "/releases/download/[^\"]+)\"");
+            for (int i = 0; i < links.Count; i++)
+            {
+                string href = links[i].Groups[1].Value;
+                string name = Uri.UnescapeDataString(href.Substring(href.LastIndexOf('/') + 1));
+                int from = links[i].Index, to = i + 1 < links.Count ? links[i + 1].Index : html.Length;
+                var d = System.Text.RegularExpressions.Regex.Match(html.Substring(from, to - from), "sha256:[0-9a-f]{64}");
+                if (IsZip(name)) { rel.ZipName = name; rel.ZipUrl = "https://github.com" + href; rel.ZipSha256 = Sha(d.Success ? d.Value : null); }
+            }
+            return rel;
+        }
+
+        static string FileSha256(string path)
+        {
+            using (var s = File.OpenRead(path))
+            using (var h = SHA256.Create())
+                return string.Concat(h.ComputeHash(s).Select(b => b.ToString("x2")));
+        }
+
+        // At start, quietly: the pill turns orange when a newer release is out.
+        void CheckForUpdates(bool loud)
+        {
+            Task.Factory.StartNew(() =>
+            {
+                Release rel = null;
+                try { rel = GetLatest(); } catch { }
+                BeginInvoke(new Action(() =>
+                {
+                    if (rel == null || rel.ZipUrl == null) return;
+                    latest = rel;
+                    if (rel.Version > ParseVersion(AppVersion) && !busy && model == null)
+                        Say("في نسخة جديدة " + rel.Tag + ": اضغط «حدّث» فوق");
+                    Invalidate();
+                }));
+            });
+        }
+
+        // ---- The app itself -----------------------------------------------------------------------------------
+        static string ExePath { get { return Application.ExecutablePath; } }
+
+        static void CleanOldExe()
+        {
+            string old = ExePath + ".old";
+            for (int i = 0; i < 10 && File.Exists(old); i++)
+            {
+                try { File.Delete(old); } catch { System.Threading.Thread.Sleep(300); }
+            }
+        }
+
+        // Downloads the release zip (checked against its SHA-256), puts its files over these ones (data\ is not in it)
+        // and starts the new Czft.exe: the running exe is renamed out of the way first, which Windows allows.
+        void UpdateApp()
+        {
+            if (busy || latest == null || latest.ZipUrl == null) return;
+            var rel = latest;
+            if (Ask("تحدّث Czft من v" + AppVersion + " إلى " + rel.Tag + "؟\r\n\r\nإعداداتك وملفاتك في data تبقى مثل ما هي.", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            SetBusy(true);
+            Say("أنزّل " + rel.Tag + "...");
+            Task.Factory.StartNew(() =>
+            {
+                string root = Path.Combine(DataDir, "update");
+                string zip = Path.Combine(root, rel.ZipName);
+                string old = ExePath + ".old";
+                bool moved = false;
+                try
+                {
+                    if (Directory.Exists(root)) Directory.Delete(root, true);
+                    Directory.CreateDirectory(root);
+                    using (var c = Client()) c.DownloadFile(rel.ZipUrl, zip);
+                    if (rel.ZipSha256 != "" && FileSha256(zip) != rel.ZipSha256) throw new Exception("الملف اللي نزل ما يطابق بصمته في GitHub (SHA-256)");
+                    string files = Path.Combine(root, "files");
+                    ZipFile.ExtractToDirectory(zip, files);
+                    string exe = Directory.GetFiles(files, "Czft.exe", SearchOption.AllDirectories).OrderBy(f => f.Length).FirstOrDefault();
+                    if (exe == null || !Directory.Exists(Path.Combine(Path.GetDirectoryName(exe), "engine"))) throw new Exception("ملف التحديث ناقص");
+                    string from = Path.GetDirectoryName(exe);
+                    Say("أركّب " + rel.Tag + "...");
+                    if (File.Exists(old)) File.Delete(old);
+                    File.Move(ExePath, old);
+                    moved = true;
+                    foreach (var f in Directory.GetFiles(from, "*", SearchOption.AllDirectories))
+                    {
+                        string rest = f.Substring(from.Length).TrimStart('\\');
+                        if (rest.StartsWith("data\\", StringComparison.OrdinalIgnoreCase)) continue;
+                        string to = Path.Combine(AppDir, rest);
+                        Directory.CreateDirectory(Path.GetDirectoryName(to));
+                        File.Copy(f, to, true);
+                    }
+                    try { Directory.Delete(root, true); } catch { }
+                    Process.Start(new ProcessStartInfo(ExePath, "--updated") { UseShellExecute = false });
+                    BeginInvoke(new Action(Close));
+                }
+                catch (Exception e)
+                {
+                    try { if (moved && !File.Exists(ExePath) && File.Exists(old)) File.Move(old, ExePath); } catch { }
+                    Say("ما تم التحديث: " + e.Message);
+                    SetBusy(false);
+                }
+            });
+        }
+    }
+}

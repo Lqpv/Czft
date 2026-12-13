@@ -1,0 +1,9 @@
+# built files (the release zip carries them)
+app/Czft.exe
+loader/target/
+dist/
+# what the app writes
+data/
+__pycache__/
+*.pyc
+*.log
