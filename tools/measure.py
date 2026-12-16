@@ -1,13 +1,15 @@
 """measure.py <game files folder>: remakes engine/cars.json, the measures of the game's cars that Czft can replace.
 
 Reads the vehicle archives of levels.rpf (keys from the game's own exe) and keeps every named _hi car model:
-wb = wheelbase, track, front_y / axle_z = front wheel centre, box = the model's box (metres), doors.
+wb = wheelbase, track, front_y / axle_z = front wheel centre, box = the model's box (metres), doors,
+seat = the driver's seat bone (y, z). wheel_r, the wheel's radius, is measured by another tool from the car's far
+file: the values the list already has are kept.
 Copyright (c) 2026 Lqpv, see LICENSE.
 """
 import sys, os, re, struct, json
 
 ENGINE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'engine')
-sys.path.insert(0, ENGINE)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rpf9, zft
 
 GROUPS = ['vehicles_cars_sedan', 'vehicles_cars_coupe', 'vehicles_cars_compact', 'vehicles_cars_suv', 'vehicles_cars_muscle',
@@ -38,6 +40,8 @@ def measure(archive, group):
         rows.append(dict(name=name.group(1).decode(), group=group, wb=round(lf[1] - lr[1], 3), track=round(rf[0] - lf[0], 3),
                          front_y=round(lf[1], 3), axle_z=round(lf[2], 3), box=[[round(t, 2) for t in lo], [round(t, 2) for t in hi]],
                          doors=sum(1 for k in ('door_dside_f', 'door_dside_r', 'door_pside_f', 'door_pside_r') if k in bs)))
+        if 'seat_dside_f' in bs:
+            rows[-1]['seat'] = [round(bs['seat_dside_f'][1], 3), round(bs['seat_dside_f'][2], 3)]
         print(group, rows[-1]['name'], 'wb', rows[-1]['wb'], flush=True)
     return rows
 
@@ -49,6 +53,11 @@ def main(game):
     for g in GROUPS:
         cars += measure(levels.nested(levels.find('levels/americas/vehicles/' + g), g), g)
     cars.sort(key=lambda c: (c['group'], c['name']))
+    path = os.path.join(ENGINE, 'cars.json')
+    old = {c['name']: c for c in json.load(open(path))} if os.path.exists(path) else {}
+    for c in cars:
+        if 'wheel_r' in old.get(c['name'], {}):
+            c['wheel_r'] = old[c['name']]['wheel_r']
     text = '[\n' + ',\n'.join(json.dumps(c, separators=(',', ':')) for c in cars) + '\n]\n'
     open(os.path.join(ENGINE, 'cars.json'), 'w', newline='\n').write(text)
     print(len(cars), 'cars')

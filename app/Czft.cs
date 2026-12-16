@@ -1,7 +1,8 @@
-// Czft.exe: puts a car model from Blender (glb, gltf, fbx, obj, blend) into the game in the place of one of its cars.
-// Drop the model on the window: Czft measures it, ranks the game's cars by how close they are in size, shows it
-// fitted on the one picked, and converts it to that car's _hi.zft (and puts it in the game's mods\carloader).
-// The work is done by engine\carconv.py (with Blender's own Python and Blender in the background).
+// Czft.exe: puts a car model (glb, gltf, obj, or a Grand Theft Auto V car: yft, dlc.rpf) into the game in the place of
+// one of its cars. Drop the model on the window: Czft measures it, ranks the game's cars by how close they are in
+// size, shows it fitted on the one picked, and converts it to that car's _hi.zft (and puts it in the game's
+// mods\carloader). The work is done by Engine.cs, in a second copy of this program (Czft.exe --engine ...): no
+// Blender, no Python, nothing else to install.
 //
 // Updates itself from the GitHub releases (https://github.com/Lqpv/Czft/releases): downloads the release zip,
 // checks it against the SHA-256 GitHub gives for it, and puts its files over these ones (data\ is kept).
@@ -32,7 +33,7 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("Czft")]
 [assembly: AssemblyCompany("Lqpv")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Lqpv")]
-[assembly: AssemblyDescription("Czft: car models from Blender into the game (larp / VODKA). By Lqpv")]
+[assembly: AssemblyDescription("Czft: car models (glb, obj, GTA V) into the game (larp / VODKA). By Lqpv")]
 [assembly: AssemblyVersion(Czft.App.AppVersion + ".0")]
 [assembly: AssemblyFileVersion(Czft.App.AppVersion + ".0")]
 
@@ -51,20 +52,39 @@ namespace Czft
         public Action Do;
     }
 
+    // The entry is in a class of its own, with no fields, so the two switches are set before anything touches a path:
+    // without them .NET Framework refuses any path over 260 characters, and a car mod unpacked into a folder with its
+    // full download name easily gets there ("the file does not exist" on a file that does).
+    static class Program
+    {
+        [STAThread]
+        static void Main(string[] args)
+        {
+            try { LongPaths(); } catch { }
+            App.Start(args);
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static void LongPaths()
+        {
+            AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
+            AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
+        }
+    }
+
     class App : Form
     {
-        public const string AppVersion = "1.0.0";
+        public const string AppVersion = "1.1.0";
         const string Repo = "Lqpv/Czft";
         const string Name_ = "Czft";
         const float W = 1000, H = 640;
 
         static readonly string AppDir = Path.GetDirectoryName(Application.ExecutablePath);
-        static readonly string EngineDir = Path.Combine(AppDir, "engine");
         static string DataDir = Path.Combine(AppDir, "data");
         static string SettingsFile { get { return Path.Combine(DataDir, "settings.json"); } }
 
         // settings
-        string python = "", blender = "", game = "", bin = "";
+        string game = "", bin = "";
         bool install = true;
 
         // what is on screen
@@ -72,8 +92,17 @@ namespace Czft
         string measures = "";
         readonly List<Dictionary<string, object>> cars = new List<Dictionary<string, object>>();
         int selected = -1, scroll;
+        string find = "";                   // what was typed to search the car list
         bool flip;
-        Image side, three;
+        // the preview: a scene the window draws itself and the mouse turns, and what the check said of this car
+        Scene scene;
+        Bitmap view;
+        bool viewDirty, viewFine = true, dragging;
+        Point dragAt;
+        RectangleF viewRect;
+        readonly List<PointF[]> boxLines = new List<PointF[]>();
+        string grade = "", verdict = "", sizeLevel = "good";
+        readonly List<string[]> notes = new List<string[]>();          // level, text, what it is about
         string lastFile;
 
         Release latest;
@@ -90,15 +119,19 @@ namespace Czft
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
 
-        [STAThread]
-        static void Main(string[] args)
+        internal static void Start(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--engine")
+            {
+                Environment.ExitCode = Engine.Run(args.Skip(1).ToArray());
+                return;
+            }
             try { SetProcessDPIAware(); } catch { }
             ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; // TLS 1.2
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             var app = new App(args.Contains("--updated"));
-            string file = args.FirstOrDefault(a => !a.StartsWith("--") && File.Exists(a));
+            string file = args.FirstOrDefault(a => !a.StartsWith("--") && File.Exists(Engine.Long(a)));
             if (file != null) app.Shown += delegate { app.Open(file); };
             Application.Run(app);
         }
@@ -106,6 +139,7 @@ namespace Czft
         App(bool updated)
         {
             CleanOldExe();
+            CleanOldEngine();
             PickDataDir();
             ReadSettings();
 
@@ -354,33 +388,40 @@ namespace Czft
 
         void DrawModelCard(Graphics g)
         {
-            Step(g, 24, 74, "1", "الموتر");
-            var r = M(24, 102, 344, 84);
+            Step(g, 24, 72, "1", "الموتر");
+            var r = M(24, 98, 344, 62);
             bool hot = Hov("model");
             Fill(g, r, 12, hot ? A(215, 40, 36, 56) : A(185, 16, 15, 24));
             Border(g, r, 12, model == null ? A(hot ? 150 : 90, 255, 255, 255) : A(hot ? 60 : 28, 255, 255, 255), 1.2f, model == null);
             if (model == null)
             {
-                Txt(g, "اسحب ملف الموتر هنا، أو اضغط وتختاره", F(15, true), Color.White, M(40, 114, 312, 28), 1);
-                Txt(g, "glb  ·  gltf  ·  fbx  ·  obj  ·  blend", F(13, false), A(160, 255, 255, 255), M(40, 146, 312, 24), 1, false, true);
+                Txt(g, "اسحب ملف الموتر هنا، أو اضغط وتختاره", F(15, true), Color.White, M(40, 104, 312, 28), 1);
+                Txt(g, "glb  ·  gltf  ·  obj  ·  yft  ·  dlc.rpf", F(12, false), A(160, 255, 255, 255), M(40, 132, 312, 22), 1, false, true);
             }
             else
             {
-                Txt(g, Path.GetFileName(model), F(15, true), Color.White, M(40, 112, 312, 26), 0, false, true);
-                Txt(g, measures == "" ? "..." : measures, F(13, false), Amber, M(40, 140, 312, 22));
-                Txt(g, "اضغط هنا أو اسحب ملف ثاني عشان تغيّره", F(12, false), A(140, 255, 255, 255), M(40, 160, 312, 20));
+                Txt(g, Path.GetFileName(model), F(15, true), Color.White, M(40, 104, 312, 26), 0, false, true);
+                Txt(g, hot ? "اضغط أو اسحب ملف ثاني عشان تغيّره" : measures == "" ? "..." : measures, F(12, false), hot ? A(170, 255, 255, 255) : Amber, M(40, 132, 312, 22));
             }
             AddHot("model", r, () => { if (!busy) PickModel(); });
         }
 
-        const int Rows = 7;
-        const float RowH = 27;
+        const int Rows = 10;
+        const float RowH = 27, ListTop = 196;
+        static readonly Color Green = Color.FromArgb(90, 220, 120), Red = Color.FromArgb(244, 96, 96), Soft = Color.FromArgb(150, 170, 215);
+
+        static Color LevelColour(string level) { return level == "good" ? Green : level == "warn" ? Amber : level == "bad" ? Red : Soft; }
+
+        static void Dot(Graphics g, RectangleF r, Color c)
+        {
+            using (var b = new SolidBrush(c)) g.FillEllipse(b, r);
+        }
 
         void DrawCarList(Graphics g)
         {
-            Step(g, 24, 198, "2", "السيارة اللي يركب مكانها");
-            Txt(g, "الأقرب مقاس فوق", F(12, false), A(150, 255, 255, 255), M(250, 198, 118, 22), 2);
-            var box = M(24, 226, 344, Rows * RowH + 12);
+            Step(g, 24, 170, "2", "السيارة اللي يركب مكانها");
+            Txt(g, find == "" ? "الأخضر أنسب  ·  اكتب للبحث" : "بحث: " + find, F(12, false), find == "" ? A(150, 255, 255, 255) : Amber, M(190, 170, 178, 22), 2, false, false);
+            var box = M(24, ListTop, 344, Rows * RowH + 12);
             Fill(g, box, 12, A(185, 16, 15, 24));
             Border(g, box, 12, A(28, 255, 255, 255));
             if (cars.Count == 0)
@@ -388,28 +429,63 @@ namespace Czft
                 Txt(g, model == null ? "تطلع هنا السيارات بعد ما تحط الموتر" : busy ? "أقيس الموتر..." : "-", F(13, false), A(150, 255, 255, 255), box, 1);
                 return;
             }
-            scroll = Math.Max(0, Math.Min(scroll, cars.Count - Rows));
-            for (int i = 0; i < Rows && scroll + i < cars.Count; i++)
+            List<int> shown = Listed();
+            if (shown.Count == 0)
             {
-                int k = scroll + i;
+                Txt(g, "ما في سيارة بهالاسم (Esc يمسح البحث)", F(13, false), A(150, 255, 255, 255), box, 1);
+                return;
+            }
+            scroll = Math.Max(0, Math.Min(scroll, shown.Count - Rows));
+            for (int i = 0; i < Rows && scroll + i < shown.Count; i++)
+            {
+                int k = shown[scroll + i];
                 var c = cars[k];
-                var r = M(30, 232 + i * RowH, 332, RowH - 2);
+                var r = M(30, ListTop + 6 + i * RowH, 332, RowH - 2);
                 string id = "car" + k;
                 if (k == selected) Grad(g, r, 8, A(200, 124, 92, 255), A(200, 255, 92, 168), 0f);
                 else if (Hov(id)) Fill(g, r, 8, A(30, 255, 255, 255));
-                Txt(g, (string)c["name"], F(14, k == selected), Color.White, M(42, r.Y, 150, r.Height), 0, false, true);
-                double diff = Convert.ToDouble(c["diff"]) * 1000;
-                string info = string.Format("فرق {0:0} ملم  ·  {1} أبواب", diff, c["doors"]);
-                Txt(g, info, F(12, false), k == selected ? Color.White : A(170, 255, 255, 255), M(190, r.Y, 166, r.Height), 2);
+                string level = c.ContainsKey("level") ? (string)c["level"] : "good", why = c.ContainsKey("why") ? (string)c["why"] : "";
+                Color lc = LevelColour(level);
+                var dot = M(40, r.Y + (r.Height - 9) / 2, 9, 9);
+                if (k == selected) Dot(g, new RectangleF(dot.X - 2, dot.Y - 2, 13, 13), A(210, 20, 18, 28));
+                Dot(g, dot, lc);
+                Txt(g, (string)c["name"], F(14, k == selected), Color.White, M(58, r.Y, 136, r.Height), 0, false, true);
+                string info = level == "good" ? "تناسب" : level == "warn" ? "ملاحظة: " + why : "ما تناسب: " + why;
+                Txt(g, info, F(12, false), k == selected ? Color.White : level == "good" ? A(200, 90, 220, 120) : level == "warn" ? A(215, 255, 190, 70) : A(215, 244, 96, 96), M(196, r.Y, 160, r.Height), 2);
                 int pick = k;
                 AddHot(id, r, () => { if (!busy && pick != selected) { selected = pick; Prep(); } });
             }
-            if (cars.Count > Rows)
+            if (shown.Count > Rows)
             {
-                float track = Rows * RowH, thumb = track * Rows / cars.Count, top = 232 + (track - thumb) * scroll / (cars.Count - Rows);
-                Fill(g, M(362, 232, 3, track), 1.5f, A(25, 255, 255, 255));
+                float track = Rows * RowH, thumb = track * Rows / shown.Count, top = ListTop + 6 + (track - thumb) * scroll / (shown.Count - Rows);
+                Fill(g, M(362, ListTop + 6, 3, track), 1.5f, A(25, 255, 255, 255));
                 Fill(g, M(362, top, 3, thumb), 1.5f, A(120, 255, 255, 255));
             }
+        }
+
+        // The cars the list shows: all of them, or those whose name has what was typed.
+        List<int> Listed()
+        {
+            var l = new List<int>();
+            for (int i = 0; i < cars.Count; i++)
+                if (find == "" || ((string)cars[i]["name"]).IndexOf(find, StringComparison.OrdinalIgnoreCase) >= 0) l.Add(i);
+            return l;
+        }
+
+        // Typing searches the car list (by the key, whatever the keyboard's language); Backspace and Esc take it back.
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (cars.Count == 0 || e.Control || e.Alt) return;
+            if (e.KeyCode >= Keys.A && e.KeyCode <= Keys.Z) find += (char)('a' + (e.KeyCode - Keys.A));
+            else if (e.KeyCode >= Keys.D0 && e.KeyCode <= Keys.D9) find += (char)('0' + (e.KeyCode - Keys.D0));
+            else if (e.KeyCode >= Keys.NumPad0 && e.KeyCode <= Keys.NumPad9) find += (char)('0' + (e.KeyCode - Keys.NumPad0));
+            else if (e.KeyCode == Keys.Back && find.Length > 0) find = find.Substring(0, find.Length - 1);
+            else if (e.KeyCode == Keys.Escape && find != "") find = "";
+            else return;
+            if (find.Length > 20) find = find.Substring(0, 20);
+            scroll = 0;
+            Invalidate();
         }
 
         void Switch(Graphics g, string id, float y, string text, string sub, bool on, Action toggle)
@@ -426,15 +502,13 @@ namespace Czft
 
         void DrawSwitches(Graphics g)
         {
-            Step(g, 24, 434, "3", "التحويل");
-            Switch(g, "flip", 460, "اقلب الأمام والخلف", "إذا طلع مقلوب", flip, () => { if (!busy) { flip = !flip; if (work != null && selected >= 0) Prep(); } });
-            Switch(g, "install", 490, "ركّبها في اللعبة", "mods\\carloader", install, () => { if (!busy) { install = !install; SaveSettings(); } });
+            Switch(g, "install", 486, "ركّبها في اللعبة على طول", "mods\\carloader", install, () => { if (!busy) { install = !install; SaveSettings(); } });
         }
 
         void DrawMainButton(Graphics g)
         {
-            var br = M(24, 528, 344, 52);
-            bool ready = !busy && work != null && side != null;
+            var br = M(24, 522, 344, 52);
+            bool ready = !busy && work != null && scene != null;
             if (busy) Fill(g, br, 10, A(255, 64, 62, 78));
             else if (!ready) Fill(g, br, 10, A(70, 255, 255, 255));
             else
@@ -443,44 +517,111 @@ namespace Czft
                 using (var b = new LinearGradientBrush(br, Hov("main") ? Color.FromArgb(235, 235, 240) : Color.White, Hov("main") ? Color.FromArgb(205, 205, 212) : Color.FromArgb(222, 222, 228), 90f))
                     g.FillPath(b, p);
             }
-            string label = busy ? (percent >= 0 ? "يشتغل...  " + percent + "%" : "يشتغل...") : "حوّل";
+            string label = busy ? (percent >= 0 ? "يشتغل...  " + percent + "%" : "يشتغل...") : install ? "حوّل وركّب" : "حوّل";
             Txt(g, label, F(20, true), busy || !ready ? A(200, 255, 255, 255) : Color.FromArgb(20, 18, 28), br, 1);
             if (ready) AddHot("main", br, Build);
 
-            var track = M(24, 586, 344, 4);
+            var track = M(24, 580, 344, 4);
             if (busy)
             {
                 Fill(g, track, 2, A(40, 255, 255, 255));
-                if (percent >= 0) Grad(g, M(24 + 344 * (1 - percent / 100f), 586, Math.Max(4, 344 * percent / 100f), 4), 2, Violet, Pink, 0f);
+                if (percent >= 0) Grad(g, M(24 + 344 * (1 - percent / 100f), 580, Math.Max(4, 344 * percent / 100f), 4), 2, Violet, Pink, 0f);
                 else
                 {
                     float seg = 90, pos = spin * (344 + seg) - seg, a = Math.Max(0, pos), bnd = Math.Min(344, pos + seg);
-                    if (bnd > a) Fill(g, M(24 + a, 586, bnd - a, 4), 2, Color.FromArgb(120, 200, 255));
+                    if (bnd > a) Fill(g, M(24 + a, 580, bnd - a, 4), 2, Color.FromArgb(120, 200, 255));
                 }
             }
             else if (lastFile != null)
             {
-                var or = M(24, 590, 344, 20);
+                var or = M(24, 584, 344, 22);
                 Txt(g, "افتح مكان الملف", F(12, true), Hov("open") ? Color.White : Amber, or, 1);
                 AddHot("open", or, () => { try { Process.Start("explorer.exe", "/select,\"" + lastFile + "\""); } catch { } });
             }
         }
+
+        // One small button over the picture.
+        void Chip(Graphics g, string id, RectangleF r, string text, bool on, Action act)
+        {
+            if (on) Grad(g, r, r.Height / 2, A(235, 124, 92, 255), A(235, 255, 92, 168), 0f);
+            else Fill(g, r, r.Height / 2, Hov(id) ? A(235, 60, 56, 82) : A(200, 30, 28, 44));
+            Border(g, r, r.Height / 2, A(on ? 0 : 50, 255, 255, 255));
+            Txt(g, text, F(12, on), Color.White, r, 1);
+            AddHot(id, r, act);
+        }
+
+        void Look(double yaw, double pitch)
+        {
+            if (scene == null) return;
+            scene.Yaw = yaw; scene.Pitch = pitch; viewDirty = true; viewFine = true;
+        }
+
+        bool Looks(double yaw, double pitch) { return scene != null && Math.Abs(scene.Yaw - yaw) < 0.5 && Math.Abs(scene.Pitch - pitch) < 0.5; }
 
         void DrawPreview(Graphics g)
         {
             var card = M(392, 74, 584, 530);
             Fill(g, card, 16, A(230, 14, 13, 20));
             Border(g, card, 16, A(34, 255, 255, 255));
-            if (side == null && three == null)
+            if (model == null) { viewRect = RectangleF.Empty; DrawHero(g, card); return; }
+
+            // the picture: the car as it will be, turned with the mouse
+            var r = M(404, 86, 560, 330);
+            viewRect = r;
+            Fill(g, r, 10, Scene.Back);
+            if (scene == null)
+                Txt(g, busy ? "أجهز المعاينة..." : "-", F(14, false), A(170, 255, 255, 255), r, 1);
+            else
             {
-                DrawHero(g, card);
-                return;
+                int pw = Math.Max(16, (int)(r.Width * scale)), ph = Math.Max(16, (int)(r.Height * scale));
+                if (view == null || viewDirty || view.Width != pw || view.Height != ph)
+                {
+                    boxLines.Clear();
+                    Bitmap old = view;
+                    try { view = scene.Render(pw, ph, viewFine, sizeLevel != "good" ? boxLines : null); } catch { view = null; }
+                    if (old != null) old.Dispose();
+                    viewDirty = false;
+                }
+                var state = g.Save();
+                using (var p = Round(r, 10)) g.SetClip(p);
+                if (view != null) g.DrawImage(view, r);
+                if (boxLines.Count > 0)
+                    using (var pen = new Pen(Color.FromArgb(230, LevelColour(sizeLevel)), 1.3f) { DashPattern = new[] { 5f, 4f } })
+                        foreach (var l in boxLines)
+                            g.DrawLine(pen, r.X + l[0].X / scale, r.Y + l[0].Y / scale, r.X + l[1].X / scale, r.Y + l[1].Y / scale);
+                g.Restore(state);
+                Txt(g, "اسحب الصورة بالماوس وتدور", F(11, false), A(130, 255, 255, 255), M(416, 90, 220, 20));
+                if (boxLines.Count > 0 && selected >= 0)
+                    Txt(g, "الخط المنقط: حدود صدام " + cars[selected]["name"], F(11, false), Color.FromArgb(230, LevelColour(sizeLevel)), M(654, 90, 300, 20), 2);
+                string[] names = { "زاوية", "جنب", "قدام", "ورا", "فوق" };
+                double[][] looks = { new[] { 45.0, 20 }, new[] { 0.0, 4 }, new[] { 90.0, 6 }, new[] { -90.0, 6 }, new[] { 0.0, 84 } };
+                for (int i = 0; i < names.Length; i++)
+                {
+                    double yaw = looks[i][0], pitch = looks[i][1];
+                    Chip(g, "look" + i, M(404 + i * 60, 422, 54, 26), names[i], Looks(yaw, pitch), () => Look(yaw, pitch));
+                }
+                Chip(g, "flip", M(834, 422, 130, 26), "اقلب الأمام والخلف", flip, () => { if (!busy) { flip = !flip; if (work != null && selected >= 0) Prep(); } });
             }
-            DrawImage(g, side, M(404, 86, 560, 228));
-            DrawImage(g, three, M(404, 320, 560, 228));
-            Txt(g, "موترك (برتقالي صبغ، أسود بلاستيك، أزرق فاتح زجاج) فوق سيارة اللعبة (أزرق). العجلات لازم تجي في الفتحات.",
-                F(12, false), A(160, 255, 255, 255), M(404, 552, 560, 18), 1);
-            Txt(g, status, F(14, false), A(235, 255, 255, 255), M(404, 572, 560, 26), 1);
+
+            // the check: one verdict, then what to know
+            if (verdict != "")
+            {
+                Color vc = LevelColour(grade);
+                Dot(g, M(408, 461, 14, 14), vc);
+                Txt(g, verdict, F(16, true), vc, M(430, 454, 534, 28));
+                // four lines: when there is more to say, the last one names the rest
+                var lines = notes.Count <= 4 ? notes : notes.Take(3).Concat(new[] { new[] { "info",
+                    "وملاحظات ثانية على: " + string.Join("، ", notes.Skip(3).Where(n => n[0] != "good").Select(n => n[2]).Distinct().ToArray()) } }).ToList();
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    float y = 484 + i * 21;
+                    Dot(g, M(411, y + 7, 8, 8), LevelColour(lines[i][0]));
+                    Txt(g, lines[i][1], F(12.5f, false), A(lines[i][0] == "good" ? 170 : 235, 255, 255, 255), M(430, y, 534, 21));
+                }
+            }
+            else if (scene == null && !busy)
+                Txt(g, "اختر سيارة من القائمة", F(13, false), A(150, 255, 255, 255), M(404, 454, 560, 28), 1);
+            Txt(g, status, F(13, false), A(225, 255, 255, 255), M(404, 572, 560, 26), 1);
         }
 
         static void DrawImage(Graphics g, Image img, RectangleF r)
@@ -511,12 +652,12 @@ namespace Czft
                 }
                 g.FillPath(b, path);
             }
-            Txt(g, "حوّل موترك من بلندر إلى سيارة في اللعبة", F(18, false), A(235, 255, 255, 255), new RectangleF(card.X, card.Y + 132, card.Width, 30), 1);
+            Txt(g, "حوّل أي موتر إلى سيارة في اللعبة، بدون برامج ثانية", F(18, false), A(235, 255, 255, 255), new RectangleF(card.X, card.Y + 132, card.Width, 30), 1);
             Txt(g, "By Lqpv", F(13, false), A(150, 255, 255, 255), new RectangleF(card.X, card.Y + 162, card.Width, 22), 1, false, true);
 
             string[][] steps = {
-                new[] { "اسحب الموتر", "glb أو fbx أو obj أو blend: يقيسه ويشيل عجلاته" },
-                new[] { "اختار السيارة", "يرتب سيارات اللعبة من الأقرب مقاس ويعطيك معاينة" },
+                new[] { "اسحب الموتر", "glb أو obj أو سيارة قراند 5 (yft / dlc.rpf): يقيسه ويشيل عجلاته" },
+                new[] { "اختار السيارة", "يفحص كل سيارة قبل التحويل: الأخضر تركب بجودة عالية" },
                 new[] { "اضغط حوّل", "يطلع ملف اللعبة ويركّبه في mods\\carloader" } };
             for (int i = 0; i < 3; i++)
             {
@@ -557,6 +698,15 @@ namespace Czft
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (dragging && scene != null)
+            {
+                scene.Yaw -= (e.X - dragAt.X) * 0.45 / scale;
+                scene.Pitch = Math.Max(-4, Math.Min(86, scene.Pitch + (e.Y - dragAt.Y) * 0.35 / scale));
+                dragAt = e.Location;
+                viewDirty = true; viewFine = false;
+                Invalidate();
+                return;
+            }
             var h = HotAt(e.Location);
             string id = h == null ? null : h.Id;
             Cursor = h == null ? Cursors.Default : Cursors.Hand;
@@ -575,14 +725,25 @@ namespace Czft
             if (e.Button != MouseButtons.Left) return;
             var h = HotAt(e.Location);
             if (h != null) { h.Do(); Invalidate(); return; }
+            if (scene != null && viewRect.Contains(new PointF(e.X / scale, e.Y / scale))) { dragging = true; dragAt = e.Location; Capture = true; return; }
             if (e.Y < 60 * scale) { ReleaseCapture(); SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero); } // drag by the top bar
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (!dragging) return;
+            dragging = false; Capture = false;
+            viewDirty = true; viewFine = true;         // the sharp picture, once the turning stops
+            Invalidate();
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
-            if (cars.Count <= Rows) return;
-            scroll = Math.Max(0, Math.Min(cars.Count - Rows, scroll - Math.Sign(e.Delta)));
+            int count = Listed().Count;
+            if (count <= Rows) return;
+            scroll = Math.Max(0, Math.Min(count - Rows, scroll - Math.Sign(e.Delta)));
             Invalidate();
         }
 
@@ -637,11 +798,10 @@ namespace Czft
             Dictionary<string, object> s = null;
             try { if (File.Exists(SettingsFile)) s = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(SettingsFile, Encoding.UTF8)); }
             catch { }
-            python = Get(s, "python"); blender = Get(s, "blender"); game = Get(s, "game"); bin = Get(s, "bin");
+            game = Get(s, "game"); bin = Get(s, "bin");
             object inst;
             if (s != null && s.TryGetValue("install", out inst) && inst is bool) install = (bool)inst;
             bool changed = false;
-            if (!File.Exists(blender)) { blender = FindBlender(); changed |= blender != ""; }
             if (!IsGameDir(game)) { game = FindGameDir(); changed |= game != ""; }
             if (!IsBinDir(bin)) { bin = FindBinDir(); changed |= bin != ""; }
             if (changed) SaveSettings();
@@ -650,16 +810,14 @@ namespace Czft
         void SaveSettings()
         {
             var s = new Dictionary<string, object>();
-            s["python"] = python; s["blender"] = blender; s["game"] = game; s["bin"] = bin; s["install"] = install;
+            s["game"] = game; s["bin"] = bin; s["install"] = install;
             try { File.WriteAllText(SettingsFile, json.Serialize(s), new UTF8Encoding(false)); } catch { }
         }
 
         // What is missing before a model can go in, or null.
         string Missing()
         {
-            if (!File.Exists(blender)) return "ما لقيت بلندر: نزّله (4.2 أو أحدث) أو حدد مكانه من الإعدادات (الترس فوق)";
             if (!IsGameDir(game)) return "حدد مجلد ملفات اللعبة (فيه levels.rpf) من الإعدادات (الترس فوق)";
-            if (Python() == null) return "ما لقيت بايثون: حدده من الإعدادات";
             return null;
         }
 
@@ -669,29 +827,6 @@ namespace Czft
         }
 
         static bool IsBinDir(string d) { return !string.IsNullOrEmpty(d) && File.Exists(Path.Combine(d, "vodka.exe")); }
-
-        static string FindBlender()
-        {
-            foreach (var root in new[] { Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) })
-            {
-                try
-                {
-                    var bf = Path.Combine(root, "Blender Foundation");
-                    if (!Directory.Exists(bf)) continue;
-                    var found = Directory.GetDirectories(bf).Select(d => Path.Combine(d, "blender.exe")).Where(File.Exists)
-                        .OrderByDescending(f => ParseVersion(Path.GetFileName(Path.GetDirectoryName(f)).Replace("Blender", "").Trim())).FirstOrDefault();
-                    if (found != null) return found;
-                }
-                catch { }
-            }
-            try
-            {
-                var steam = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), @"Steam\steamapps\common\Blender\blender.exe");
-                if (File.Exists(steam)) return steam;
-            }
-            catch { }
-            return "";
-        }
 
         // Folders near the program, then near the larp folder ManualVI knows (its settings.txt), two levels down.
         static IEnumerable<string> NearDirs()
@@ -731,28 +866,6 @@ namespace Czft
         static string FindGameDir() { return NearDirs().FirstOrDefault(IsGameDir) ?? ""; }
         static string FindBinDir() { return NearDirs().FirstOrDefault(IsBinDir) ?? ""; }
 
-        // Python: the one in the settings, else Blender's own (every Blender comes with one), else one on PATH.
-        string Python()
-        {
-            if (File.Exists(python)) return python;
-            try
-            {
-                if (File.Exists(blender))
-                {
-                    var own = Directory.GetDirectories(Path.GetDirectoryName(blender))
-                        .Select(d => Path.Combine(d, @"python\bin\python.exe")).Where(File.Exists).OrderByDescending(f => f).FirstOrDefault();
-                    if (own != null) return own;
-                }
-            }
-            catch { }
-            foreach (var p in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
-            {
-                try { var f = Path.Combine(p.Trim(), "python.exe"); if (File.Exists(f) && f.IndexOf("WindowsApps", StringComparison.OrdinalIgnoreCase) < 0) return f; }
-                catch { }
-            }
-            return null;
-        }
-
         void BrowseBin()
         {
             if (busy) return;
@@ -780,12 +893,10 @@ namespace Czft
                 Padding = new Padding(14), BackColor = Color.FromArgb(24, 22, 34), ForeColor = Color.White
             };
             var t = new TableLayoutPanel { ColumnCount = 3, AutoSize = true, Dock = DockStyle.Fill };
-            var blB = Row(t, "بلندر (blender.exe):", blender, "blender.exe|blender.exe", false);
             var gmB = Row(t, "ملفات اللعبة (levels.rpf):", game, null, true);
             var binB = Row(t, "مجلد vodka.exe:", bin, null, true);
-            var pyB = Row(t, "بايثون (اختياري):", python, "python.exe|python.exe", false);
             var note = new Label { AutoSize = true, ForeColor = Color.FromArgb(170, 170, 185), Margin = new Padding(3, 10, 3, 6),
-                Text = "بايثون فاضي = يستخدم بايثون اللي مع بلندر. البيانات وملفات الشغل في:\r\n" + DataDir };
+                Text = "البرنامج ما يحتاج بلندر ولا أي برنامج ثاني. البيانات وملفات الشغل في:\r\n" + DataDir };
             t.Controls.Add(new Label()); t.Controls.Add(note); t.Controls.Add(new Label());
             var ok = Btn("احفظ"); ok.DialogResult = DialogResult.OK;
             t.Controls.Add(new Label()); t.Controls.Add(ok);
@@ -793,7 +904,7 @@ namespace Czft
             f.AcceptButton = ok;
             if (f.ShowDialog(this) == DialogResult.OK)
             {
-                blender = blB.Text.Trim(); game = gmB.Text.Trim(); python = pyB.Text.Trim();
+                game = gmB.Text.Trim();
                 string b = binB.Text.Trim();
                 if (!IsBinDir(b) && IsBinDir(Path.Combine(b, "bin"))) b = Path.Combine(b, "bin");
                 bin = b;
@@ -834,7 +945,7 @@ namespace Czft
         // ---- The steps ----------------------------------------------------------------------------------------
         void PickModel()
         {
-            using (var f = new OpenFileDialog { Filter = "مودل سيارة|*.glb;*.gltf;*.fbx;*.obj;*.blend|كل الملفات|*.*", Title = "اختار ملف الموتر" })
+            using (var f = new OpenFileDialog { Filter = "مودل سيارة|*.glb;*.gltf;*.obj;*.yft;*.ydr;*.rpf|كل الملفات|*.*", Title = "اختار ملف الموتر" })
                 if (f.ShowDialog(this) == DialogResult.OK) Open(f.FileName);
         }
 
@@ -844,8 +955,8 @@ namespace Czft
             string missing = Missing();
             if (missing != null) { Say(missing); Ask(missing); return; }
             model = file;
-            work = null; measures = ""; cars.Clear(); selected = -1; scroll = 0; flip = false; lastFile = null;
-            side = three = null;
+            work = null; measures = ""; cars.Clear(); selected = -1; scroll = 0; flip = false; lastFile = null; find = "";
+            scene = null; verdict = ""; grade = ""; notes.Clear(); viewDirty = true;
             Run(new[] { "probe", file }, r =>
             {
                 work = (string)r["work"];
@@ -856,24 +967,42 @@ namespace Czft
             });
         }
 
+        static double[] Nums(object o) { return ((IEnumerable)o).Cast<object>().Select(v => Convert.ToDouble(v, System.Globalization.CultureInfo.InvariantCulture)).ToArray(); }
+
         void Prep()
         {
             if (work == null || selected < 0 || busy) return;
             var args = new List<string> { "prep", work, (string)cars[selected]["name"] };
             if (flip) args.Add("--flip");
             lastFile = null;
+            int car = selected;
             Run(args.ToArray(), r =>
             {
-                var shots = (ArrayList)r["previews"];
-                side = LoadImage((string)shots[0]);
-                three = LoadImage((string)shots[1]);
-                Say("شيك على الصور: إذا الموتر مقلوب شغّل «اقلب الأمام والخلف». إذا تمام اضغط حوّل");
+                var frame = (ArrayList)r["frame"]; var box = (ArrayList)r["box"];
+                var next = new Scene { Lo = Nums(frame[0]), Hi = Nums(frame[1]), BoxLo = Nums(box[0]), BoxHi = Nums(box[1]), Ground = Convert.ToDouble(r["ground"]) };
+                if (scene != null) { next.Yaw = scene.Yaw; next.Pitch = scene.Pitch; }
+                try { next.Solids = Solid.Load((string)r["view"]); } catch (Exception e) { Say("ما انفتحت المعاينة: " + e.Message); return; }
+                scene = next; viewDirty = true; viewFine = true;
+                sizeLevel = (string)r["size"];
+                var check = (Dictionary<string, object>)r["check"];
+                grade = (string)check["grade"]; verdict = (string)check["title"];
+                notes.Clear();
+                var tags = new List<string>();
+                foreach (Dictionary<string, object> n in (ArrayList)check["notes"])
+                {
+                    notes.Add(new[] { (string)n["level"], (string)n["text"], (string)n["name"] });
+                    if ((string)n["level"] == "bad" || (string)n["level"] == "warn") tags.Add((string)n["name"]);
+                }
+                // the list's mark was by measures alone; this one opened the car's file
+                if (car < cars.Count) { cars[car]["level"] = grade; cars[car]["why"] = string.Join("، ", tags.Distinct().ToArray()); }
+                Say(grade == "good" ? "جاهزة: اضغط حوّل" : grade == "warn" ? "اقرأ الملاحظات، وإذا تناسبك اضغط حوّل" : "");
             });
         }
 
         void Build()
         {
             if (work == null || busy) return;
+            if (grade == "bad" && Ask("الفحص يقول إن الموتر ما يناسب هالسيارة، والنتيجة بتطلع فيها مشاكل واضحة.\r\n\r\nتكمل التحويل؟", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
             var args = new List<string> { "build", work };
             if (install)
             {
@@ -903,23 +1032,21 @@ namespace Czft
         }
 
         // ---- The engine ---------------------------------------------------------------------------------------
-        // Runs engine\carconv.py: @P <percent> <text> lines move the bar, @R <json> is the result, @E <text> an error.
+        // Runs the engine (this program again, with --engine): @P <percent> <text> lines move the bar, @R <json> is the
+        // result, @E <text> an error.
         void Run(string[] args, Action<Dictionary<string, object>> done)
         {
-            string py = Python();
-            if (py == null) { Ask("ما لقيت بايثون: حدده من الإعدادات"); return; }
             SetBusy(true);
             var psi = new ProcessStartInfo
             {
-                FileName = py, UseShellExecute = false, CreateNoWindow = true,
+                FileName = Application.ExecutablePath, UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
                 WorkingDirectory = DataDir,
             };
-            var sb = new StringBuilder("-I \"" + Path.Combine(EngineDir, "carconv.py") + "\"");
-            foreach (var a in args) sb.Append(" \"").Append(a.Replace("\"", "")).Append('"');
+            var sb = new StringBuilder("--engine");
+            foreach (var a in args) sb.Append(" \"").Append(a.Replace("\"", "").TrimEnd('\\')).Append('"');
             psi.Arguments = sb.ToString();
-            psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
             psi.EnvironmentVariables["CZFT_DATA"] = DataDir;
             Dictionary<string, object> result = null;
             string error = null;
@@ -930,7 +1057,7 @@ namespace Czft
             catch (Exception e)
             {
                 SetBusy(false);
-                Ask("ما قدرت أشغّل بايثون: " + e.Message);
+                Ask("ما قدرت أشغّل المحرك: " + e.Message);
                 return;
             }
             DataReceivedEventHandler onLine = (s, e) =>
@@ -1099,6 +1226,21 @@ namespace Czft
             }
         }
 
+        // The engine was Python files in engine\ up to 1.0.0; an update leaves them behind, and nothing uses them now.
+        static void CleanOldEngine()
+        {
+            try
+            {
+                string dir = Path.Combine(AppDir, "engine");
+                if (!Directory.Exists(dir) || !File.Exists(Path.Combine(AppDir, "carloader.dll"))) return;
+                foreach (var n in new[] { "carconv.py", "bl_car.py", "import_obj.py", "export_obj.py", "partinfo.py", "rpf9.py", "zft.py" })
+                    if (File.Exists(Path.Combine(dir, n))) File.Delete(Path.Combine(dir, n));
+                string cache = Path.Combine(dir, "__pycache__");
+                if (Directory.Exists(cache)) Directory.Delete(cache, true);
+            }
+            catch { }
+        }
+
         // Downloads the release zip (checked against its SHA-256), puts its files over these ones (data\ is not in it)
         // and starts the new Czft.exe: the running exe is renamed out of the way first, which Windows allows.
         void UpdateApp()
@@ -1123,7 +1265,7 @@ namespace Czft
                     string files = Path.Combine(root, "files");
                     ZipFile.ExtractToDirectory(zip, files);
                     string exe = Directory.GetFiles(files, "Czft.exe", SearchOption.AllDirectories).OrderBy(f => f.Length).FirstOrDefault();
-                    if (exe == null || !Directory.Exists(Path.Combine(Path.GetDirectoryName(exe), "engine"))) throw new Exception("ملف التحديث ناقص");
+                    if (exe == null || !File.Exists(Path.Combine(Path.GetDirectoryName(exe), "carloader.dll"))) throw new Exception("ملف التحديث ناقص");
                     string from = Path.GetDirectoryName(exe);
                     Say("أركّب " + rel.Tag + "...");
                     if (File.Exists(old)) File.Delete(old);

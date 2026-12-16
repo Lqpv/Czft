@@ -7,4 +7,5 @@ set ICON=
 if exist "%~dp0Czft.ico" set ICON=/win32icon:"%~dp0Czft.ico"
 "%CSC%" /nologo /target:winexe /optimize+ /codepage:65001 /out:"%~dp0Czft.exe" %ICON% ^
   /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll ^
-  /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll "%~dp0Czft.cs"
+  /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll ^
+  /resource:"%~dp0..\engine\cars.json",cars.json "%~dp0*.cs"

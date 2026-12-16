@@ -24,7 +24,9 @@ if (Test-Path $pack) { Remove-Item -Recurse -Force $pack }
 New-Item -ItemType Directory -Force (Join-Path $pack 'engine') | Out-Null
 Copy-Item (Join-Path $Root 'app\Czft.exe') $pack
 Copy-Item (Join-Path $Root 'loader\target\release\carloader.dll') $pack
-Copy-Item (Join-Path $Root 'engine\*.py'), (Join-Path $Root 'engine\cars.json') (Join-Path $pack 'engine')
+# The car list is inside Czft.exe too; this copy lets it be changed without a build, and Czft 1.0.0 takes an update
+# only when the zip has an engine folder.
+Copy-Item (Join-Path $Root 'engine\cars.json') (Join-Path $pack 'engine')
 Copy-Item (Join-Path $Root 'LICENSE') (Join-Path $pack 'LICENSE.txt')
 Copy-Item (Join-Path $Root 'README.md') (Join-Path $pack 'README.md')
 

@@ -1,0 +1,840 @@
+// Engine.cs: the converter itself. Czft.exe runs it as a second copy of its own (Czft.exe --engine ...), so a long
+// conversion never freezes the window.
+//
+//   --engine probe <model file>                    -> work folder, the model's measures, cars ranked
+//   --engine prep  <work folder> <car> [--flip] [--stretch]
+//                                                  -> the model fitted on that car, two preview pictures
+//   --engine build <work folder> [--install <bin>] -> <car>_hi.zft (and into <bin>\mods\carloader)
+//
+// Prints @P <percent> <message> while it works, @R <json> at the end, @E <message> on a failure.
+// Its files (game files read once, the work folders, settings.json) go in the data folder: CZFT_DATA, or data\
+// beside the program.
+// Copyright (c) 2026 Lqpv. See the LICENSE file.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+
+namespace Czft
+{
+    class Car
+    {
+        public string Name, Group; public double Wb, Track, FrontY, AxleZ; public double[] Lo, Hi; public int Doors;
+        public double WheelR;               // the radius of its wheels, 0 when the list does not tell
+        public double[] Seat;               // the driver's seat bone: y and z, or null
+    }
+
+    class PartInfo
+    {
+        public string Part, Local, Hash; public int Shader, Verts, Tris; public bool Skinned;      // Local: the key without its level
+        public List<KeyValuePair<string, int>> BoneCount = new List<KeyValuePair<string, int>>();
+    }
+
+    class Stock
+    {
+        public string Name; public byte[] Data; public int Virt; public byte[] Rsc;
+        public Res Res; public int Drawable; public List<KeyValuePair<Geometry, Part>> Parts;
+    }
+
+    static class Engine
+    {
+        internal static string App, Data, OutDir, WorkDir;
+        static TextWriter stdout;
+        // the plain shader of body, trim and cabin, and its stand-in in the levels of detail seen from further away
+        static bool IsGeneric(string hash) { return hash == "4aa38282" || hash == "476ac73a"; }
+
+        public static int Run(string[] argv)
+        {
+            stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+            App = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+            Data = Environment.GetEnvironmentVariable("CZFT_DATA");
+            if (string.IsNullOrEmpty(Data)) Data = Path.Combine(App, "data");
+            OutDir = Path.Combine(Data, "out"); WorkDir = Path.Combine(Data, "work");
+            try
+            {
+                string cmd = argv.Length > 0 ? argv[0] : "";
+                if (cmd == "probe" && argv.Length > 1) Probe(argv[1]);
+                else if (cmd == "prep" && argv.Length > 2) Prep(argv[1], argv[2], argv.Contains("--flip"), argv.Contains("--stretch"), 1.0, false);
+                else if (cmd == "build" && argv.Length > 1)
+                {
+                    int i = Array.IndexOf(argv, "--install");
+                    Build(argv[1], i >= 0 && i + 1 < argv.Length ? argv[i + 1] : null);
+                }
+                else throw new Failure("أمر غير معروف");
+                return 0;
+            }
+            catch (Failure e)
+            {
+                stdout.WriteLine("@E " + OneLine(e.Message));
+                return 2;
+            }
+            catch (Exception e)
+            {
+                try { Console.Error.WriteLine(e.ToString()); } catch { }
+                stdout.WriteLine("@E خطأ: " + OneLine(e.Message));
+                return 1;
+            }
+        }
+
+        static string OneLine(string s) { return s.Replace("\r\n", "  ").Replace("\n", "  "); }
+        static void Say(int pct, string msg) { stdout.WriteLine("@P " + pct + " " + OneLine(msg)); }
+        static void Result(object v) { stdout.WriteLine("@R " + Js().Serialize(v)); }
+
+        // ---- JSON --------------------------------------------------------------------------------------------
+        static JavaScriptSerializer Js() { return new JavaScriptSerializer { MaxJsonLength = int.MaxValue }; }
+        static Dictionary<string, object> ReadJson(string path) { return Js().Deserialize<Dictionary<string, object>>(File.ReadAllText(path, Encoding.UTF8)); }
+        static void WriteJson(string path, object v) { File.WriteAllText(path, Js().Serialize(v), new UTF8Encoding(false)); }
+        static double Num(object v) { return Convert.ToDouble(v, CultureInfo.InvariantCulture); }
+        static List<object> Seq(object v) { return v == null ? new List<object>() : ((IEnumerable)v).Cast<object>().ToList(); }
+        static string Str(Dictionary<string, object> d, string key) { object v; return d.TryGetValue(key, out v) && v != null ? v.ToString() : ""; }
+
+        // ---- Settings ------------------------------------------------------------------------------------------
+        static Dictionary<string, object> Settings()
+        {
+            string path = Path.Combine(Data, "settings.json");
+            return File.Exists(path) ? ReadJson(path) : new Dictionary<string, object>();
+        }
+
+        static string Game()
+        {
+            string game = Str(Settings(), "game");
+            if (game == "" || !File.Exists(Path.Combine(game, "levels.rpf")))
+                throw new Failure("ما لقيت ملفات اللعبة (levels.rpf و game_scarlett_master.exe): حدد مجلدها من الإعدادات");
+            if (!File.Exists(Path.Combine(game, "game_scarlett_master.exe")))
+                throw new Failure("ما لقيت game_scarlett_master.exe في مجلد ملفات اللعبة: حدده من الإعدادات");
+            return game;
+        }
+
+        // ---- Game cars -------------------------------------------------------------------------------------------
+        // The game's cars and their measures (cars.json, made by tools/measure.py; inside the program, or a file
+        // beside it).
+        internal static List<Car> Cars()
+        {
+            string text = null;
+            foreach (string p in new[] { Path.Combine(App, "cars.json"), Path.Combine(App, "engine", "cars.json") })
+                if (File.Exists(p)) { text = File.ReadAllText(p, Encoding.UTF8); break; }
+            if (text == null)
+                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("cars.json"))
+                {
+                    if (s == null) throw new Failure("ما في قائمة سيارات (cars.json)");
+                    text = new StreamReader(s, Encoding.UTF8).ReadToEnd();
+                }
+            var res = new List<Car>();
+            foreach (object o in Seq(Js().DeserializeObject(text)))
+            {
+                var d = (Dictionary<string, object>)o;
+                var box = Seq(d["box"]);
+                res.Add(new Car
+                {
+                    Name = Str(d, "name"), Group = Str(d, "group"), Wb = Num(d["wb"]), Track = Num(d["track"]), FrontY = Num(d["front_y"]), AxleZ = Num(d["axle_z"]),
+                    Lo = Seq(box[0]).Select(Num).ToArray(), Hi = Seq(box[1]).Select(Num).ToArray(), Doors = (int)Num(d["doors"]),
+                    WheelR = d.ContainsKey("wheel_r") ? Num(d["wheel_r"]) : 0, Seat = d.ContainsKey("seat") ? Seq(d["seat"]).Select(Num).ToArray() : null
+                });
+            }
+            return res;
+        }
+
+        static string HexOf(byte[] b) { var s = new StringBuilder(); foreach (byte x in b) s.Append(x.ToString("x2")); return s.ToString(); }
+        static byte[] Unhex(string s) { var b = new byte[s.Length / 2]; for (int i = 0; i < b.Length; i++) b[i] = Convert.ToByte(s.Substring(i * 2, 2), 16); return b; }
+
+        // out\<car>_hi.zft.bin + .json (or the car's other files: suffix "" and "_mid"), read from the game files once.
+        static string Extract(string game, Car car, string suffix = "_hi", bool must = true)
+        {
+            string name = car.Name + suffix;
+            string bin = Path.Combine(OutDir, name + ".zft.bin"), meta = Path.Combine(OutDir, name + ".json");
+            if (File.Exists(bin) && File.Exists(meta)) return name;
+            Directory.CreateDirectory(Path.Combine(Data, "cache"));
+            var exe = new GameExe(Path.Combine(game, "game_scarlett_master.exe"), Path.Combine(Data, "cache", "exe.json"));
+            using (var f = new FileStream(Path.Combine(game, "levels.rpf"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var a = new Rpf9(exe, f, 0);
+                RpfEntry ge = a.Find("levels/americas/vehicles/" + car.Group);
+                if (ge == null) throw new Failure("ما لقيت مجموعة السيارات " + car.Group + " في ملفات اللعبة");
+                Rpf9 v = a.Nested(ge);
+                RpfEntry x = v.Find(name);
+                if (x == null)
+                {
+                    if (!must) return null;
+                    throw new Failure("ما لقيت ملف السيارة " + name + " في اللعبة");
+                }
+                Directory.CreateDirectory(OutDir);
+                File.WriteAllBytes(bin, v.Read(x));
+                WriteJson(meta, new Dictionary<string, object> { { "virt", x.Virt }, { "size", x.Size }, { "rsc", HexOf(x.Rsc) } });
+            }
+            return name;
+        }
+
+        internal static Stock LoadStock(string name)
+        {
+            var s = new Stock { Name = name };
+            s.Data = File.ReadAllBytes(Path.Combine(OutDir, name + ".zft.bin"));
+            var j = ReadJson(Path.Combine(OutDir, name + ".json"));
+            s.Virt = (int)Num(j["virt"]); s.Rsc = Unhex(Str(j, "rsc"));
+            s.Res = new Res(s.Data, s.Virt);
+            s.Drawable = Zft.Drawable(s.Res);
+            s.Parts = Zft.Geometries(s.Res, s.Drawable).Select(g => new KeyValuePair<Geometry, Part>(g, Part.Read(s.Res, g))).ToList();
+            return s;
+        }
+
+        // One record a part of the game car: shader, size, and the bones most of its vertices hang on.
+        static List<PartInfo> Parts(Stock s, int lod = 0)
+        {
+            var names = Zft.Bones(s.Res, s.Drawable).Select(b => b.Name).ToList();
+            var res = new List<PartInfo>();
+            var list = lod == 0 ? s.Parts : Zft.Geometries(s.Res, s.Drawable, lod).Select(x => new KeyValuePair<Geometry, Part>(x, Part.Read(s.Res, x))).ToList();
+            foreach (var gp in list)
+            {
+                Geometry g = gp.Key; Part p = gp.Value;
+                var info = new PartInfo { Part = g.Key, Local = g.Model + "." + g.Index, Hash = Zft.ShaderHash(s.Res, s.Drawable, g.Shader).ToString("x8"), Shader = g.Shader, Verts = p.Count, Tris = p.Tris.Length / 3 };
+                int[] b = p.BonesAny();
+                info.Skinned = b != null;
+                if (b != null)
+                {
+                    var count = new Dictionary<int, int>(); var order = new List<int>();
+                    foreach (int k in b) { if (!count.ContainsKey(k)) { count[k] = 0; order.Add(k); } count[k]++; }
+                    foreach (int k in order.OrderByDescending(k => count[k]).Take(40))        // a stable sort: ties keep their order
+                        info.BoneCount.Add(new KeyValuePair<string, int>(k < names.Count ? names[k] : k.ToString(), count[k]));
+                }
+                res.Add(info);
+            }
+            return res;
+        }
+
+        // ---- Which part of the game car each role goes to ------------------------------------------------------------
+        const string Mech = @"chassis|subframe|engine|link_|shock|fuel|axle|exhaust|hub|wishbone|strut|spring|diff|driveshaft|transmission|suspension";
+        const string Interior = @"^(interior|steering.*|dash.*|gas|brake|clutch|shifter.*|sunvisor.*|mirror_mount|handbrake|gear.*)$";
+        static readonly Dictionary<string, int> Caps = new Dictionary<string, int> {
+            { "paint", 50000 }, { "paintdoor", 45000 }, { "trim", 45000 }, { "interior", 45000 }, { "seats", 25000 }, { "doorinner", 30000 },
+            { "glass", 8000 }, { "lens", 12000 }, { "lightinner", 8000 }, { "emissive", 3000 } };
+
+        static int Count(PartInfo p, string rx) { return p.BoneCount.Where(b => Regex.IsMatch(b.Key, rx)).Sum(b => b.Value); }
+        static double Share(PartInfo p, string rx)
+        {
+            int total = p.BoneCount.Sum(b => b.Value);
+            return Count(p, rx) / (double)(total == 0 ? 1 : total);
+        }
+
+        static string Largest(IEnumerable<PartInfo> cands, Func<PartInfo, double> key)
+        {
+            PartInfo best = null; double bv = 0;
+            foreach (var p in cands)
+            {
+                double v = key(p);
+                if (best == null || v > bv) { best = p; bv = v; }
+            }
+            return best == null ? null : best.Part;
+        }
+
+        static void Plan(List<PartInfo> parts, out Dictionary<string, string> roles, out List<string> keep, out Dictionary<string, int> budget)
+        {
+            var by = parts.ToDictionary(p => p.Local);
+            Func<PartInfo, double> tris = p => p.Tris;
+            var r = new Dictionary<string, string>();
+            r["glass"] = Largest(parts.Where(p => p.Hash == "fa9cc069"), tris);
+            r["lens"] = Largest(parts.Where(p => p.Hash == "389206d1"), tris);
+            r["lightinner"] = Largest(parts.Where(p => p.Hash == "03b27476"), tris);
+            r["emissive"] = Largest(parts.Where(p => p.Hash == "29648098"), tris) ?? r["lightinner"];
+            var gen = parts.Where(p => IsGeneric(p.Hash) && p.Skinned).ToList();
+            const string body = @"^(bodyshell|bumper_.*|bonnet.*|boot.*|wing_.*|door_[dp]side_[fr]|quarter.*|roof.*)$";
+            PartInfo paint = by.ContainsKey("1.0") && IsGeneric(by["1.0"].Hash) ? by["1.0"] : null;
+            r["paint"] = paint != null ? paint.Part : Largest(gen, p => Count(p, body));
+            PartInfo trim = by.ContainsKey("1.1") && IsGeneric(by["1.1"].Hash) ? by["1.1"] : null;
+            r["trim"] = trim != null ? trim.Part : r["paint"];
+            if (r["paint"] == null) throw new Failure("سيارة اللعبة هذي ما فيها قطعة هيكل أقدر أركب عليها: اختر سيارة ثانية");
+            var used = new HashSet<string> { r["paint"], r["trim"] };
+            var keepSet = new HashSet<string>(parts.Where(p => p.Hash == "4d2b05e7").Select(p => p.Part));
+            foreach (var p in gen)
+                if (!used.Contains(p.Part) && Share(p, Mech) > 0.35 && p.Tris > 5000) keepSet.Add(p.Part);
+            var free = gen.Where(p => !used.Contains(p.Part) && !keepSet.Contains(p.Part)).ToList();
+            r["interior"] = Largest(free.Where(p => Share(p, Interior) > 0.5), p => Count(p, Interior)) ?? r["trim"];
+            r["seats"] = Largest(free.Where(p => Share(p, @"^seat_") > 0.5 && p.Part != r["interior"]), tris) ?? r["interior"];
+            r["doorinner"] = Largest(free.Where(p => Share(p, @"^doorcard_") > 0.5 && p.Part != r["interior"] && p.Part != r["seats"]), tris) ?? r["interior"];
+            r["paintdoor"] = Largest(free.Where(p => paint != null && p.Shader == paint.Shader && Share(p, @"^(door_|boot|bonnet)") > 0.4 && !r.Values.Contains(p.Part)), tris) ?? r["paint"];
+            foreach (string k in r.Keys.ToList()) if (r[k] == null) r[k] = r["trim"];
+            budget = new Dictionary<string, int>();
+            foreach (var kv in r)
+            {
+                int now;
+                budget.TryGetValue(kv.Value, out now);
+                budget[kv.Value] = Math.Min(55000, Math.Max(now, Caps[kv.Key]));
+            }
+            roles = r;
+            keep = keepSet.OrderBy(k => k, StringComparer.Ordinal).ToList();
+        }
+
+        // ---- Steps -----------------------------------------------------------------------------------------------
+        // The model's units to metres: the factor that puts its wheelbase where a car's is.
+        static double RealScale(double wb)
+        {
+            foreach (double f in new[] { 1, 0.01, 100, 0.0254, 0.3048, 0.1, 10, 0.001, 1000 })
+                if (wb * f >= 1.8 && wb * f <= 4.8) return f;
+            return 1;
+        }
+
+        static CarModel Open(string source, out Measures m)
+        {
+            CarModel model = CarModel.Load(source, Say);
+            if (model.Pieces.Count == 0) throw new Failure("ما في الملف أي مجسم");
+            m = Roles.Study(model);
+            return model;
+        }
+
+        // The full path, in the form Windows takes when it is longer than the old 260 character limit (a mod unpacked
+        // into a folder named after its whole download title gets there).
+        internal static string Long(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || path.StartsWith(@"\\")) return path;
+                string full = Path.GetFullPath(path);
+                return full.Length >= 240 ? @"\\?\" + full : full;
+            }
+            catch { return path; }
+        }
+
+        static void Probe(string source)
+        {
+            Game();
+            source = Long(source);
+            if (!File.Exists(source))
+                throw new Failure(source.Length >= 240 ? "مسار الملف طويل وما انفتح: انقل مجلد الموتر لمكان اسمه أقصر وجرب" : "الملف مو موجود");
+            string stem = Regex.Replace(Path.GetFileNameWithoutExtension(source), @"[^A-Za-z0-9_-]", "_");
+            if (stem.Length > 40) stem = stem.Substring(0, 40);
+            if (stem == "") stem = "car";
+            string work = Path.Combine(WorkDir, stem);
+            Directory.CreateDirectory(work);
+            Say(5, "أفتح الموتر");
+            Measures m;
+            CarModel model = Open(source, out m);
+            Say(60, "أصنف القطع");
+            var roles = new Dictionary<string, object>();
+            int triangles = 0;
+            foreach (var p in model.Pieces)
+            {
+                roles[p.Role] = (roles.ContainsKey(p.Role) ? (int)roles[p.Role] : 0) + p.Tris;
+                triangles += p.Tris;
+            }
+            double f = RealScale(m.Wheelbase);
+            double wb = m.Wheelbase * f, track = m.Track * f;
+            int doors = Math.Max(0, m.Doors);
+            var cars = Cars();
+            if (cars.Count == 0) throw new Failure("ما في قائمة سيارات (cars.json)");
+            // The game cars, best fit first: by the check every one of them gets (size against the car's own body,
+            // which the new one collides as, its wheels against the model's arches, the driver's place, the doors),
+            // then by how near the axles are, which the game's wheels are moved to anyway.
+            Facts facts = Check.Measure(model, m, false, model.Kind == "gta5" ? 1.0 : f);
+            var judged = new Dictionary<string, List<Note>>();
+            foreach (var c in cars) judged[c.Name] = Check.Fit(facts, c, Check.FrontY(facts, c), true);
+            Func<Car, double> far = c => Check.Cost(judged[c.Name]) + 0.15 * Math.Abs(c.Wb - wb) + 0.15 * Math.Abs(c.Track - track);
+            var ranked = cars.OrderBy(far).ToList();
+            var res = new Dictionary<string, object> {
+                { "work", work }, { "source", Path.GetFullPath(source) }, { "kind", model.Kind },
+                { "wheelbase", Math.Round(wb, 3) }, { "track", Math.Round(track, 3) }, { "triangles", triangles },
+                { "doors", doors }, { "roles", roles }, { "front_low", m.FrontLow }, { "front_known", model.FrontKnown },
+                { "facts", new Dictionary<string, object> { { "radius", Math.Round(facts.Radius, 3) }, { "arch", double.IsNaN(facts.Arch) ? -1 : Math.Round(facts.Arch, 3) }, { "front", Math.Round(facts.FrontOver, 3) }, { "rear", Math.Round(facts.RearOver, 3) },
+                    { "half_width", Math.Round(facts.HalfWidth, 3) }, { "rise", Math.Round(facts.Rise, 3) },
+                    { "seat_back", double.IsNaN(facts.SeatBack) ? -1 : Math.Round(facts.SeatBack, 3) }, { "seat_up", double.IsNaN(facts.SeatUp) ? -1 : Math.Round(facts.SeatUp, 3) } } },
+                { "cars", ranked.Select(c => new Dictionary<string, object> { { "name", c.Name }, { "group", c.Group }, { "wb", c.Wb }, { "track", c.Track },
+                    { "doors", c.Doors }, { "diff", Math.Round(Math.Abs(c.Wb - wb), 3) }, { "level", Check.Grade(judged[c.Name]) },
+                    { "why", string.Join("، ", judged[c.Name].Where(n => n.Level == Check.Bad || n.Level == Check.Warn).Select(n => Check.NameOf(n.Tag)).Distinct().ToArray()) } }).ToList() } };
+            WriteJson(Path.Combine(work, "probe_result.json"), res);
+            Say(100, "خلصت الفحص");
+            Result(res);
+        }
+
+        static readonly Dictionary<string, Color> RoleColour = new Dictionary<string, Color> {
+            { "paint", Color.FromArgb(226, 88, 34) }, { "paintdoor", Color.FromArgb(226, 88, 34) }, { "trim", Color.FromArgb(52, 53, 60) },
+            { "glass", Color.FromArgb(150, 150, 215, 250) }, { "lens", Color.FromArgb(255, 242, 77) }, { "lightinner", Color.FromArgb(245, 245, 245) },
+            { "emissive", Color.FromArgb(255, 51, 51) }, { "seats", Color.FromArgb(128, 77, 153) }, { "interior", Color.FromArgb(217, 191, 115) },
+            { "doorinner", Color.FromArgb(217, 191, 115) } };
+
+        // Two ways to put a model on a game car. The usual one keeps the model's own size and moves the game car's
+        // wheels to the model's axles (the wheels' bones in the car's files). When the game car's skeleton is not
+        // one whose wheels can be moved, or with --stretch, the model is resized so its wheelbase is the game car's.
+        static void Prep(string work, string carName, bool flip, bool stretch, double scale, bool quiet)
+        {
+            string game = Game();
+            Car car = Cars().FirstOrDefault(c => c.Name == carName);
+            if (car == null) throw new Failure("السيارة " + carName + " مو في القائمة");
+            string probeFile = Path.Combine(work, "probe_result.json");
+            if (!File.Exists(probeFile)) throw new Failure("مجلد العمل ناقص: افتح الموتر من جديد");
+            string source = Str(ReadJson(probeFile), "source");
+            if (!File.Exists(source)) throw new Failure("ملف الموتر انحذف أو انتقل: افتحه من جديد");
+            if (!quiet) Say(2, "أطلع ملف " + carName + " من اللعبة");
+            string name = Extract(game, car);
+            if (!quiet) Say(8, "أعرف قطع " + carName);
+            Stock stock = LoadStock(name);
+            Dictionary<string, string> roles; List<string> keep; Dictionary<string, int> budget;
+            Plan(Parts(stock), out roles, out keep, out budget);
+            foreach (string k in budget.Keys.ToList()) budget[k] = (int)(budget[k] * scale);
+            if (!quiet) Say(14, "أفتح الموتر");
+            Measures m;
+            CarModel model = Open(source, out m);
+            bool frontLow = m.FrontLow != flip;
+            double[] F = flip ? m.RearAxle : m.FrontAxle;
+            double[] stockAxles = stretch ? null : Zft.Axles(stock.Res, stock.Drawable);
+            double s, frontY = car.FrontY, rearY = car.FrontY - car.Wb, frontHalf = car.Track / 2, rearHalf = car.Track / 2;
+            if (stockAxles != null)
+            {
+                // the model's own size; its axles as near the game car's as the cabin allows
+                s = model.Kind == "gta5" ? 1.0 : RealScale(m.Wheelbase);
+                double wb = m.Wheelbase * s, between = (stockAxles[0] + stockAxles[1]) / 2;
+                frontY = between + wb / 2;
+                Bone seat = Zft.Bones(stock.Res, stock.Drawable).FirstOrDefault(b => b.Name == "seat_dside_f");
+                if (!double.IsNaN(m.SeatY) && seat != null && !flip)
+                {
+                    // the front seats of both on one line, so the driver sits in the model's seat
+                    double behind = (F[1] - m.SeatY) * (frontLow ? -1 : 1) * s;
+                    if (behind > 0.3 * wb && behind < 0.8 * wb) frontY = seat.Pos[1] + behind;
+                }
+                rearY = frontY - wb;
+                frontHalf = Math.Max(0.45, Math.Min(1.3, (flip ? m.TrackRear : m.TrackFront) * s / 2));
+                rearHalf = Math.Max(0.45, Math.Min(1.3, (flip ? m.TrackFront : m.TrackRear) * s / 2));
+            }
+            else s = car.Wb / m.Wheelbase;                  // the model's wheelbase made the game car's
+            double t = (frontLow ? -1 : 1) * s;
+            Facts facts = Check.Measure(model, m, flip, s);
+            List<Note> notes = Check.Fit(facts, car, frontY, model.Kind != "gta5");
+            if (!quiet) Say(30, "أشيل العجلات وأركب المقاس");
+            model.Transform(new[] { t, 0, 0, -t * F[0], 0, t, 0, -t * F[1] + frontY, 0, 0, s, -s * F[2] + car.AxleZ });
+            var centres = new List<double[]>();
+            foreach (int sign in new[] { -1, 1 })
+            {
+                centres.Add(new[] { sign * frontHalf, frontY, car.AxleZ });
+                centres.Add(new[] { sign * rearHalf, rearY, car.AxleZ });
+            }
+            double zone = m.Radius * s * 1.15;
+            var pieces = new List<Piece>();
+            foreach (var p in model.Pieces)
+            {
+                if (p.Role == "wheel" || p.Role == "drop" || !roles.ContainsKey(p.Role) || p.Tris == 0) continue;
+                if (zone > 0)
+                {
+                    int step = Math.Max(1, p.Verts / 400), picked = 0, inside = 0;
+                    for (int i = 0; i < p.Verts; i += step)
+                    {
+                        picked++;
+                        foreach (var c in centres)
+                        {
+                            double dx = p.P[i * 3] - c[0], dy = p.P[i * 3 + 1] - c[1], dz = p.P[i * 3 + 2] - c[2];
+                            if (dx * dx + dy * dy + dz * dz < zone * zone) { inside++; break; }
+                        }
+                    }
+                    if (inside >= 0.97 * picked) continue;
+                }
+                pieces.Add(p);
+            }
+            if (pieces.Count == 0) throw new Failure("ما بقى من الموتر شي بعد شيل العجلات: أسماء القطع ما انعرفت");
+            if (!quiet) Say(40, "أوزع القطع وأخففها");
+            var load = new Dictionary<string, int>();
+            foreach (var p in pieces)
+            {
+                p.Part = roles[p.Role];
+                if (p.Role == "interior" || p.Role == "seats") p.Rigid = null;
+                load[p.Part] = (load.ContainsKey(p.Part) ? load[p.Part] : 0) + p.Tris;
+            }
+            notes.AddRange(Parts(model, pieces, stock, car, load, budget, stockAxles == null,
+                stockAxles != null && (facts.Radius > 0 && (Math.Abs(frontHalf - (flip ? m.TrackRear : m.TrackFront) * s / 2) > 1e-6 || Math.Abs(rearHalf - (flip ? m.TrackFront : m.TrackRear) * s / 2) > 1e-6))));
+            int done = 0, all = pieces.Sum(p => p.Tris);
+            foreach (var p in pieces)
+            {
+                int b = budget.ContainsKey(p.Part) ? budget[p.Part] : 20000;
+                double ratio = Math.Min(1.0, b / (double)Math.Max(1, load[p.Part]));
+                int before = p.Tris;
+                if (ratio < 0.999) Simplify.Reduce(p, (int)(p.Tris * ratio));
+                done += before;
+                if (!quiet && before > 4000) Say(40 + (int)(30.0 * done / all), "أوزع القطع وأخففها");
+            }
+            SaveMesh(Path.Combine(work, "model.mesh"), pieces);
+            var partTris = new Dictionary<string, object>();
+            foreach (var p in pieces) partTris[p.Part] = (partTris.ContainsKey(p.Part) ? (int)partTris[p.Part] : 0) + p.Tris;
+            WriteJson(Path.Combine(work, "parts.json"), partTris);
+            var job = new Dictionary<string, object> {
+                { "car", carName }, { "name", name }, { "wheelbase", car.Wb }, { "track", car.Track }, { "front_axle_y", car.FrontY }, { "axle_z", car.AxleZ },
+                { "box", new[] { car.Lo, car.Hi } }, { "roles", roles }, { "keep", keep }, { "budget", budget }, { "flip", flip }, { "scale", scale }, { "stretch", stretch } };
+            if (stockAxles != null) job["axles"] = new[] { frontY, rearY, frontHalf, rearHalf };
+            WriteJson(Path.Combine(work, "job.json"), job);
+            if (quiet) return;
+            // what the window draws: the new body in the colours of its roles, what stays of the game car, the game's
+            // wheels where they will be and as large as they are, and the ground under them
+            Say(75, "أجهز المعاينة");
+            var solids = new List<Solid>();
+            var kept = new HashSet<string>(keep);
+            foreach (var gp in stock.Parts)
+            {
+                Part sp = gp.Value;
+                if (sp.Count == 0 || !kept.Contains(gp.Key.Key)) continue;
+                solids.Add(new Solid { Colour = Color.FromArgb(58, 60, 68), P = sp.Points, N = Filler.StockNormals(sp) ?? Normals.OfFaces(sp.Points, sp.Tris), T = sp.Tris });
+            }
+            double wheel = car.WheelR > 0.2 ? car.WheelR : m.Radius * s > 0.2 && m.Radius * s < 0.7 ? m.Radius * s : 0.4;
+            Note wheelNote = notes.FirstOrDefault(n => n.Tag == "wheels");
+            Color rim = wheelNote == null || wheelNote.Level == Check.Good ? Color.FromArgb(168, 170, 178)
+                : wheelNote.Level == Check.Bad ? Color.FromArgb(240, 84, 84) : Color.FromArgb(255, 186, 64);
+            foreach (var c in centres) solids.AddRange(Wheel(c, wheel, rim));
+            // a driver where the game puts one: on the game car's seat, whatever the new body is
+            Bone seatBone = Zft.Bones(stock.Res, stock.Drawable).FirstOrDefault(b => b.Name == "seat_dside_f");
+            if (seatBone != null)
+            {
+                Note driver = notes.FirstOrDefault(n => n.Tag == "driver");
+                Color skin = driver == null || driver.Level == Check.Good ? Color.FromArgb(226, 206, 172)
+                    : driver.Level == Check.Bad ? Color.FromArgb(240, 84, 84) : Color.FromArgb(255, 186, 64);
+                double[] at = seatBone.Pos;
+                solids.Add(Ball(new[] { at[0], at[1] + 0.02, at[2] + 0.63 }, new[] { 0.1, 0.11, 0.11 }, skin));         // head: its top 74 cm over the seat
+                solids.Add(Ball(new[] { at[0], at[1] - 0.04, at[2] + 0.28 }, new[] { 0.19, 0.12, 0.27 }, skin));        // body
+            }
+            foreach (var p in pieces)
+                solids.Add(new Solid { Colour = p.Fault ? Color.FromArgb(240, 70, 70) : RoleColour.ContainsKey(p.Role) ? RoleColour[p.Role] : Color.FromArgb(77, 230, 77),
+                    P = p.P, N = p.N ?? Normals.OfFaces(p.P, p.T), T = p.T });
+            // the picture frames the bulk of the car: a thin aerial does not make it small
+            double[] lo = new double[3], hi = new double[3];
+            for (int a = 0; a < 3; a++)
+            {
+                var vals = new List<double>();
+                foreach (var p in pieces)
+                    for (int i = a; i < p.P.Length; i += 3 * Math.Max(1, p.Verts / 2000)) vals.Add(p.P[i]);
+                vals.Sort();
+                lo[a] = vals[(int)(vals.Count * 0.004)]; hi[a] = vals[(int)(vals.Count * 0.996)];
+            }
+            double ground = car.AxleZ - wheel;
+            lo[2] = Math.Min(lo[2], ground);
+            string viewPath = Path.Combine(work, "preview.mesh");
+            Solid.Save(viewPath, solids);
+            Note sizeNote = notes.FirstOrDefault(n => n.Tag == "size");
+            Say(100, "خلصت التجهيز");
+            Result(new Dictionary<string, object> { { "view", viewPath }, { "frame", new[] { lo, hi } }, { "ground", ground },
+                { "box", new[] { car.Lo, car.Hi } }, { "size", sizeNote == null ? Check.Good : sizeNote.Level },
+                { "check", Check.Report(notes, carName) }, { "roles", roles }, { "keep", keep }, { "parts", partTris } });
+        }
+
+        static readonly Dictionary<string, string> RoleName = new Dictionary<string, string> {
+            { "paint", "الهيكل" }, { "paintdoor", "الأبواب" }, { "trim", "البلاستيك والإكسسوارات" }, { "interior", "الداخلية" }, { "seats", "الكراسي" },
+            { "doorinner", "بطانة الأبواب" }, { "glass", "الزجاج" }, { "lens", "الأنوار" }, { "lightinner", "الأنوار" }, { "emissive", "الأنوار" } };
+        static readonly Dictionary<string, string> PanelName = new Dictionary<string, string> {
+            { "door_dside_f", "باب السواق" }, { "door_pside_f", "باب الراكب" }, { "door_dside_r", "الباب الخلفي جهة السواق" },
+            { "door_pside_r", "الباب الخلفي جهة الراكب" }, { "bonnet", "الكبوت" }, { "boot", "الشنطة" }, { "door", "الأبواب" } };
+
+        // What the check can tell only with the game car's file open: what the model's pieces are, how much of their
+        // detail the car's parts hold, and whether its doors, bonnet and boot have a bone of the car to move on.
+        static List<Note> Parts(CarModel model, List<Piece> pieces, Stock stock, Car car, Dictionary<string, int> load, Dictionary<string, int> budget, bool stretched, bool clamped)
+        {
+            var notes = new List<Note>();
+            int paint = pieces.Where(p => p.Role == "paint" || p.Role == "paintdoor").Sum(p => p.Tris), glass = pieces.Where(p => p.Role == "glass").Sum(p => p.Tris);
+            if (paint == 0)
+                notes.Add(new Note { Level = Check.Bad, Tag = "paint", Cost = 1, Text = "ما عرفت قطع الصبغ من أسماء الملف: الموتر يطلع كله بلون البلاستيك وما ياخذ لون الكراج" });
+            else if (glass == 0)
+                notes.Add(new Note { Level = Check.Warn, Tag = "paint", Cost = 0.3, Text = "ما عرفت الزجاج من أسماء الملف: القزاز يطلع مو شفاف" });
+            else notes.Add(new Note { Level = Check.Good, Tag = "paint" });
+            // detail: the part that loses the most
+            string worst = null; double least = 1;
+            foreach (var kv in load)
+            {
+                if (kv.Value < 3000) continue;
+                double r = Math.Min(1.0, (budget.ContainsKey(kv.Key) ? budget[kv.Key] : 20000) / (double)kv.Value);
+                if (r < least) { least = r; worst = kv.Key; }
+            }
+            if (least >= 0.12) notes.Add(new Note { Level = Check.Good, Tag = "detail" });
+            else
+            {
+                // a part cut to a small share is a fault only when little is left of it: a cabin of half a million
+                // triangles cut to 45 thousand still looks whole
+                int left = budget.ContainsKey(worst) ? budget[worst] : 20000;
+                string role = pieces.Where(p => p.Part == worst).GroupBy(p => p.Role).OrderByDescending(g => g.Sum(p => p.Tris)).First().Key;
+                string what = RoleName.ContainsKey(role) ? RoleName[role] : "قطع";
+                string level = left >= 30000 ? Check.Info : least < 0.04 ? Check.Bad : Check.Warn;
+                notes.Add(new Note { Level = level, Tag = "detail", Cost = level == Check.Info ? 0 : 0.3 - least,
+                    Text = what + " في الموتر ثقيلة (" + (load[worst] / 1000) + " ألف مثلث): تتخفف إلى " + (left / 1000) + " ألف"
+                        + (level == Check.Info ? "، وما يبان إلا من قريب" : level == Check.Bad ? "، ويبان عليها" : "، وممكن يبان عليها") });
+            }
+            // doors, bonnet and boot: a piece that has no bone of the car to move on stays shut
+            var bones = Zft.Bones(stock.Res, stock.Drawable);
+            var used = new HashSet<int>();
+            foreach (var gp in stock.Parts)
+            {
+                int[] bb = gp.Value.BonesAny();
+                if (bb != null) foreach (int k in bb) used.Add(k);
+            }
+            Func<string, bool> carried = name =>
+            {
+                int bone = bones.FindIndex(x => x.Name == name);
+                if (bone < 0) return false;
+                foreach (int u in used)
+                    for (int x = u, hops = 0; x >= 0 && x < bones.Count && hops < 8; x = bones[x].Parent, hops++) if (x == bone) return true;
+                return false;
+            };
+            var shut = new List<string>(); bool front = false;
+            foreach (var p in pieces)
+            {
+                if (string.IsNullOrEmpty(p.Rigid)) continue;
+                string name = p.Rigid.StartsWith("bone:") ? p.Rigid.Substring(5) : p.Rigid;
+                bool ok = p.Rigid.StartsWith("bone:") ? carried(name)
+                    : name == "door" ? bones.Any(x => Regex.IsMatch(x.Name, @"^door_[dp]side_[fr]$") && carried(x.Name)) : carried(name) || carried(name + "_mesh");
+                if (ok) continue;
+                p.Fault = true;
+                if (name == "door" || name.EndsWith("side_f")) front = true;
+                string label = PanelName.ContainsKey(name) ? PanelName[name] : name;
+                if (!shut.Contains(label)) shut.Add(label);
+            }
+            // a front door that stays shut is a fault; a rear door, the bonnet or the boot only worth saying
+            if (shut.Count > 0)
+                notes.Add(new Note { Level = front ? Check.Warn : Check.Info, Tag = "moving", Cost = 0.2 * shut.Count,
+                    Text = "تبقى مسكّرة لأن ما لها مكان في " + car.Name + " (الأحمر في الصورة): " + string.Join("، ", shut.ToArray()) });
+            else notes.Add(new Note { Level = Check.Good, Tag = "moving" });
+            if (clamped)
+                notes.Add(new Note { Level = Check.Warn, Tag = "wheels", Cost = 0.3, Text = "عرض عجلات الموتر برا اللي تتحمله اللعبة: العجلات ما تجي في مكانها بالضبط" });
+            if (stretched)
+                notes.Add(new Note { Level = Check.Warn, Tag = "size", Cost = 0.3, Text = "عجلات " + car.Name + " ما تنتقل: الموتر انمط على مقاسها بدل مقاسه الحقيقي" });
+            if (!model.FrontKnown)
+                notes.Add(new Note { Level = Check.Info, Tag = "front", Text = "الملف ما يقول وين قدام الموتر: إذا طلع مقلوب في الصورة اضغط «اقلب»" });
+            return notes;
+        }
+
+        // A rounded lump: the driver's head, the driver's body.
+        static Solid Ball(double[] c, double[] r, Color colour)
+        {
+            const int rings = 10, around = 16;
+            var P = new List<double>(); var N = new List<double>(); var T = new List<int>();
+            for (int i = 0; i <= rings; i++)
+                for (int j = 0; j < around; j++)
+                {
+                    double a = Math.PI * i / rings, b = 2 * Math.PI * j / around;
+                    double x = Math.Sin(a) * Math.Cos(b), y = Math.Sin(a) * Math.Sin(b), z = Math.Cos(a);
+                    P.Add(c[0] + r[0] * x); P.Add(c[1] + r[1] * y); P.Add(c[2] + r[2] * z);
+                    N.Add(x); N.Add(y); N.Add(z);
+                }
+            for (int i = 0; i < rings; i++)
+                for (int j = 0; j < around; j++)
+                {
+                    int a0 = i * around + j, a1 = i * around + (j + 1) % around, b0 = a0 + around, b1 = a1 + around;
+                    T.AddRange(new[] { a0, b0, a1, a1, b0, b1 });
+                }
+            return new Solid { Colour = colour, P = P.ToArray(), N = N.ToArray(), T = T.ToArray() };
+        }
+
+        // A plain wheel, for the preview.
+        static List<Solid> Wheel(double[] c, double radius, Color rim)
+        {
+            const int n = 32;
+            var res = new List<Solid>();
+            double half = radius * 0.32;
+            foreach (double r in new[] { radius, radius * 0.62, radius * 0.16 })
+            {
+                var P = new List<double>(); var T = new List<int>();
+                for (int i = 0; i < n; i++)
+                    foreach (double dx in new[] { -half, half })
+                    {
+                        P.Add(c[0] + dx); P.Add(c[1] + r * Math.Cos(i * 2 * Math.PI / n)); P.Add(c[2] + r * Math.Sin(i * 2 * Math.PI / n));
+                    }
+                for (int i = 0; i < n; i++)
+                {
+                    int j = (i + 1) % n;
+                    T.AddRange(new[] { i * 2, j * 2, i * 2 + 1, j * 2, j * 2 + 1, i * 2 + 1 });
+                    if (i > 0 && i < n - 1) { T.AddRange(new[] { 0, i * 2, j * 2 }); T.AddRange(new[] { 1, j * 2 + 1, i * 2 + 1 }); }
+                }
+                res.Add(new Solid { Colour = r == radius ? Color.FromArgb(30, 30, 34) : r > radius * 0.5 ? rim : Color.FromArgb(40, 40, 46), P = P.ToArray(), T = T.ToArray() });
+                half *= 1.03;
+            }
+            return res;
+        }
+
+        // The fitted pieces, kept between the two steps.
+        static void SaveMesh(string path, List<Piece> pieces)
+        {
+            using (var w = new BinaryWriter(new FileStream(path, FileMode.Create, FileAccess.Write), Encoding.UTF8))
+            {
+                w.Write(0x31465A43); w.Write(pieces.Count);
+                foreach (var p in pieces)
+                {
+                    w.Write(p.Name ?? ""); w.Write(p.Part ?? ""); w.Write(p.Rigid ?? ""); w.Write(p.Role ?? "");
+                    Blob(w, p.P, p.P.Length * 8);
+                    w.Write(p.N != null);
+                    if (p.N != null) Blob(w, p.N, p.N.Length * 8);
+                    Blob(w, p.T, p.T.Length * 4);
+                }
+            }
+        }
+
+        static void Blob(BinaryWriter w, Array a, int bytes)
+        {
+            var b = new byte[bytes];
+            Buffer.BlockCopy(a, 0, b, 0, bytes);
+            w.Write(bytes); w.Write(b);
+        }
+
+        internal static List<Piece> LoadMesh(string path)
+        {
+            if (!File.Exists(path)) throw new Failure("مجلد العمل ناقص: جهّز الموتر من جديد");
+            var res = new List<Piece>();
+            using (var r = new BinaryReader(new FileStream(path, FileMode.Open, FileAccess.Read), Encoding.UTF8))
+            {
+                if (r.ReadInt32() != 0x31465A43) throw new Failure("ملف العمل قديم: جهّز الموتر من جديد");
+                int n = r.ReadInt32();
+                for (int i = 0; i < n; i++)
+                {
+                    var p = new Piece { Name = r.ReadString(), Part = r.ReadString(), Rigid = r.ReadString(), Role = r.ReadString() };
+                    if (p.Rigid == "") p.Rigid = null;
+                    byte[] b = r.ReadBytes(r.ReadInt32());
+                    p.P = new double[b.Length / 8]; Buffer.BlockCopy(b, 0, p.P, 0, b.Length);
+                    if (r.ReadBoolean())
+                    {
+                        b = r.ReadBytes(r.ReadInt32());
+                        p.N = new double[b.Length / 8]; Buffer.BlockCopy(b, 0, p.N, 0, b.Length);
+                    }
+                    b = r.ReadBytes(r.ReadInt32());
+                    p.T = new int[b.Length / 4]; Buffer.BlockCopy(b, 0, p.T, 0, b.Length);
+                    res.Add(p);
+                }
+            }
+            return res;
+        }
+
+        static Piece Copy(Piece p)
+        {
+            return new Piece { Name = p.Name, Material = p.Material, Texture = p.Texture, Bone = p.Bone, Role = p.Role, Rigid = p.Rigid,
+                               P = (double[])p.P.Clone(), N = p.N == null ? null : (double[])p.N.Clone(), T = (int[])p.T.Clone() };
+        }
+
+        // One of the car's other files (name_mid: the car from a few metres, with a second level of detail inside;
+        // name: the car from far away) with the new body in it, lighter the further the level, and the wheels' bones
+        // moved. A level whose body part also holds the wheels (the far file) keeps the game's own shape. False when
+        // nothing of the file changed.
+        static bool Further(string name, string path, List<Piece> source, double[] axles, double midY, StringBuilder log)
+        {
+            double[] share = { 0.5, 0.12, 0.05, 0.03 };
+            for (int tries = 0; ; tries++)
+            {
+                Stock o = LoadStock(name);
+                bool moved = axles != null && Zft.MoveAxles(o.Data, o.Virt, axles[0], axles[1], axles[2], axles[3]);
+                var pieces = new List<Piece>(); var keep = new HashSet<string>(); var flat = new List<FlatSpec>();
+                for (int lod = 0; lod < 4; lod++)
+                {
+                    List<PartInfo> parts = Parts(o, lod);
+                    if (parts.Count == 0) continue;
+                    Dictionary<string, string> roles = null; List<string> kept = null; Dictionary<string, int> budget = null;
+                    try { Plan(parts, out roles, out kept, out budget); } catch (Failure) { roles = null; }
+                    PartInfo body = roles == null ? null : parts.First(p => p.Part == roles["paint"]);
+                    if (body == null || Share(body, @"^wheel_") > 0.03)
+                    {
+                        foreach (var p in parts) keep.Add(p.Part);
+                        continue;
+                    }
+                    foreach (string k in kept) keep.Add(k);
+                    var mine = new List<Piece>(); var load = new Dictionary<string, int>();
+                    foreach (var q in source)
+                    {
+                        if (q.Role == null || !roles.ContainsKey(q.Role)) continue;
+                        Piece c = Copy(q);
+                        c.Part = roles[c.Role];
+                        mine.Add(c);
+                        load[c.Part] = (load.ContainsKey(c.Part) ? load[c.Part] : 0) + c.Tris;
+                    }
+                    foreach (var c in mine)
+                    {
+                        double ratio = Math.Min(1.0, budget[c.Part] * share[lod] * Math.Pow(0.6, tries) / Math.Max(1, load[c.Part]));
+                        if (ratio < 0.999) Simplify.Reduce(c, Math.Max(4, (int)(c.Tris * ratio)));
+                        if (c.Tris > 0) pieces.Add(c);
+                    }
+                    flat.Add(new FlatSpec { Targets = new[] { roles["paint"], roles["paintdoor"] }.Distinct().ToArray(), From = roles["paint"], At = new[] { 0, Math.Round(midY, 3), 5 } });
+                }
+                if (pieces.Count == 0 && !moved) return false;
+                try
+                {
+                    byte[] rsc = o.Rsc, data = o.Data; double[] blo, bhi; int used;
+                    log.AppendLine("file " + name);
+                    if (pieces.Count > 0) data = Filler.Build(o.Data, o.Virt, ref rsc, pieces, keep, flat, line => log.AppendLine(line), out blo, out bhi, out used);
+                    Zft.WriteLoose(path, data, rsc);
+                    return true;
+                }
+                catch (TooBig)
+                {
+                    if (tries >= 3) throw new Failure("التحويل وقف: شكل السيارة من بعيد أكبر من حد اللعبة حتى بعد التخفيف");
+                }
+            }
+        }
+
+        static void Build(string work, string install)
+        {
+            string jobFile = Path.Combine(work, "job.json");
+            if (!File.Exists(jobFile)) throw new Failure("مجلد العمل ناقص: جهّز الموتر من جديد");
+            var job = ReadJson(jobFile);
+            string name = Str(job, "name"), carName = Str(job, "car");
+            string outFile = Path.Combine(work, name + ".zft");
+            Say(10, "أحوّل إلى ملف اللعبة (يطول شوي)");
+            var log = new StringBuilder();
+            double[] axles = null; double flatY = 0;
+            for (int tries = 0; ; tries++)
+            {
+                var roles = (Dictionary<string, object>)job["roles"];
+                string paint = roles["paint"].ToString(), paintdoor = roles["paintdoor"].ToString();
+                var box = Seq(job["box"]);
+                double midY = (Num(Seq(box[0])[1]) + Num(Seq(box[1])[1])) / 2;
+                flatY = midY;
+                var flat = new List<FlatSpec> { new FlatSpec { Targets = new[] { paint, paintdoor }.Distinct().ToArray(), From = paint, At = new[] { 0, Math.Round(midY, 3), 5 } } };
+                var keep = new HashSet<string>(Seq(job["keep"]).Select(k => k.ToString()));
+                axles = job.ContainsKey("axles") ? Seq(job["axles"]).Select(Num).ToArray() : null;
+                Stock stock = LoadStock(name);
+                List<Piece> pieces = LoadMesh(Path.Combine(work, "model.mesh"));
+                try
+                {
+                    byte[] rsc = stock.Rsc; double[] lo, hi; int used;
+                    if (axles != null && !Zft.MoveAxles(stock.Data, stock.Virt, axles[0], axles[1], axles[2], axles[3])) throw new Failure("عظام عجلات سيارة اللعبة ما انعرفت");
+                    byte[] data = Filler.Build(stock.Data, stock.Virt, ref rsc, pieces, keep, flat, line => log.AppendLine(line), out lo, out hi, out used);
+                    Say(90, "أكتب الملف");
+                    Zft.WriteLoose(outFile, data, rsc);
+                    break;
+                }
+                catch (TooBig e)
+                {
+                    if (tries >= 3) throw new Failure("التحويل وقف: قطعة أكبر من حد اللعبة حتى بعد التخفيف (" + e.Message + ")");
+                    Say(10, "قطعة طلعت أكبر من حد اللعبة: أخففها أكثر وأعيد");
+                    double scale = (job.ContainsKey("scale") ? Num(job["scale"]) : 1.0) * 0.7;
+                    Prep(work, carName, job.ContainsKey("flip") && (bool)job["flip"], job.ContainsKey("stretch") && (bool)job["stretch"], scale, true);
+                    job = ReadJson(jobFile);
+                }
+            }
+            // The car's other files: what the game draws when the car is not the player's own or is further away. They
+            // get the same body, lighter, and the same wheel bones; without them the car turns back into the game's
+            // own a few metres off.
+            var files = new List<string> { outFile };
+            Car listed = Cars().FirstOrDefault(c => c.Name == carName);
+            foreach (string suffix in new[] { "_mid", "" })
+            {
+                string other = listed == null ? null : Extract(Game(), listed, suffix, false);
+                if (other == null) continue;
+                Say(suffix == "_mid" ? 92 : 94, "أجهز شكل السيارة من بعيد");
+                string path = Path.Combine(work, other + ".zft");
+                if (Further(other, path, LoadMesh(Path.Combine(work, "model.mesh")), axles, flatY, log)) files.Add(path);
+            }
+            File.WriteAllText(Path.Combine(work, "build.log"), log.ToString(), new UTF8Encoding(false));
+            var done = new Dictionary<string, object> { { "file", outFile }, { "size", new FileInfo(outFile).Length }, { "car", carName } };
+            if (install != null)
+            {
+                Say(95, "أركبها في اللعبة");
+                string mods = Path.Combine(install, "mods");
+                if (!Directory.Exists(mods)) throw new Failure("ما لقيت مجلد mods في: " + install);
+                Directory.CreateDirectory(Path.Combine(mods, "carloader"));
+                string target = Path.Combine(mods, "carloader", name + ".zft");
+                // the car's other files from an earlier conversion would keep its wheels moved
+                foreach (string suffix in new[] { "", "_mid" })
+                {
+                    string old = Path.Combine(mods, "carloader", carName + suffix + ".zft");
+                    if (File.Exists(old) && !files.Any(f => Path.GetFileName(f) == Path.GetFileName(old))) File.Delete(old);
+                }
+                foreach (string f in files) File.Copy(f, Path.Combine(mods, "carloader", Path.GetFileName(f)), true);
+                string dll = Path.Combine(App, "carloader.dll");
+                if (!File.Exists(dll)) throw new Failure("ما لقيت carloader.dll جنب البرنامج");
+                string dllTarget = Path.Combine(mods, "carloader.dll");
+                if (!File.Exists(dllTarget) || !File.ReadAllBytes(dllTarget).SequenceEqual(File.ReadAllBytes(dll))) File.Copy(dll, dllTarget, true);
+                done["installed"] = target;
+            }
+            Say(100, "خلص");
+            Result(done);
+        }
+    }
+}
