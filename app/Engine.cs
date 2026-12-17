@@ -4,7 +4,8 @@
 //   --engine probe <model file>                    -> work folder, the model's measures, cars ranked
 //   --engine prep  <work folder> <car> [--flip] [--stretch]
 //                                                  -> the model fitted on that car, two preview pictures
-//   --engine build <work folder> [--install <bin>] -> <car>_hi.zft (and into <bin>\mods\carloader)
+//   --engine build <work folder> [--install <runner's folder>]
+//                                                  -> <car>_hi.zft (and into the runner's mods\carloader)
 //
 // Prints @P <percent> <message> while it works, @R <json> at the end, @E <message> on a failure.
 // Its files (game files read once, the work folders, settings.json) go in the data folder: CZFT_DATA, or data\
@@ -816,21 +817,26 @@ namespace Czft
             if (install != null)
             {
                 Say(95, "أركبها في اللعبة");
-                string mods = Path.Combine(install, "mods");
-                if (!Directory.Exists(mods)) throw new Failure("ما لقيت مجلد mods في: " + install);
-                Directory.CreateDirectory(Path.Combine(mods, "carloader"));
-                string target = Path.Combine(mods, "carloader", name + ".zft");
-                // the car's other files from an earlier conversion would keep its wheels moved
-                foreach (string suffix in new[] { "", "_mid" })
-                {
-                    string old = Path.Combine(mods, "carloader", carName + suffix + ".zft");
-                    if (File.Exists(old) && !files.Any(f => Path.GetFileName(f) == Path.GetFileName(old))) File.Delete(old);
-                }
-                foreach (string f in files) File.Copy(f, Path.Combine(mods, "carloader", Path.GetFileName(f)), true);
+                // The runner's mods folder, whatever the runner is called (Runners.cs); each one, if there are two.
+                var all = Runners.ModsDirs(install, "carloader.dll", true);
+                if (all.Count == 0) throw new Failure("ما لقيت لانشر للعبة ولا مجلد mods في: " + install);
                 string dll = Path.Combine(App, "carloader.dll");
                 if (!File.Exists(dll)) throw new Failure("ما لقيت carloader.dll جنب البرنامج");
-                string dllTarget = Path.Combine(mods, "carloader.dll");
-                if (!File.Exists(dllTarget) || !File.ReadAllBytes(dllTarget).SequenceEqual(File.ReadAllBytes(dll))) File.Copy(dll, dllTarget, true);
+                string target = null;
+                foreach (string mods in all)
+                {
+                    Directory.CreateDirectory(Path.Combine(mods, "carloader"));
+                    if (target == null) target = Path.Combine(mods, "carloader", name + ".zft");
+                    // the car's other files from an earlier conversion would keep its wheels moved
+                    foreach (string suffix in new[] { "", "_mid" })
+                    {
+                        string old = Path.Combine(mods, "carloader", carName + suffix + ".zft");
+                        if (File.Exists(old) && !files.Any(f => Path.GetFileName(f) == Path.GetFileName(old))) File.Delete(old);
+                    }
+                    foreach (string f in files) File.Copy(f, Path.Combine(mods, "carloader", Path.GetFileName(f)), true);
+                    string dllTarget = Path.Combine(mods, "carloader.dll");
+                    if (!File.Exists(dllTarget) || !File.ReadAllBytes(dllTarget).SequenceEqual(File.ReadAllBytes(dll))) File.Copy(dll, dllTarget, true);
+                }
                 done["installed"] = target;
             }
             Say(100, "خلص");

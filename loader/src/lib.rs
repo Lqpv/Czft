@@ -2,7 +2,8 @@
 //! type (`chavosxs_hi.zft` for the car model `chavosxs_hi` of the vehicle archives). A mod of its own,
 //! apart from ManualVI.
 //!
-//! VODKA (and larp) load every `.dll` of the `mods` folder beside the runner before the game is mapped.
+//! The runners of larp's family (larp and its forks, whatever their names) load every `.dll` of their
+//! `mods` folder before the game is mapped; nothing here goes by the runner's name.
 //! This DLL finds the loose files, then asks Windows to tell it of each module loaded: the game image is
 //! one, recognised by its bytes, and the hook goes in before any game code runs.
 //!
@@ -76,7 +77,7 @@ pub extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *mut c_v
     1
 }
 
-/// The folder above `mods` (`Larp\bin` with VODKA).
+/// The folder above `mods` (the runner's own, or its `bin`).
 fn root() -> &'static Path {
     ROOT.get_or_init(|| {
         let mut buf = [0u16; MAX_PATH as usize * 4];

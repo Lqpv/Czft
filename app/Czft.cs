@@ -33,7 +33,7 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("Czft")]
 [assembly: AssemblyCompany("Lqpv")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Lqpv")]
-[assembly: AssemblyDescription("Czft: car models (glb, obj, GTA V) into the game (larp / VODKA). By Lqpv")]
+[assembly: AssemblyDescription("Czft: car models (glb, obj, GTA V) into the game (any runner of the larp family). By Lqpv")]
 [assembly: AssemblyVersion(Czft.App.AppVersion + ".0")]
 [assembly: AssemblyFileVersion(Czft.App.AppVersion + ".0")]
 
@@ -74,7 +74,7 @@ namespace Czft
 
     class App : Form
     {
-        public const string AppVersion = "1.1.0";
+        public const string AppVersion = "1.2.0";
         const string Repo = "Lqpv/Czft";
         const string Name_ = "Czft";
         const float W = 1000, H = 640;
@@ -826,7 +826,9 @@ namespace Czft
             return !string.IsNullOrEmpty(d) && File.Exists(Path.Combine(d, "levels.rpf")) && File.Exists(Path.Combine(d, "game_scarlett_master.exe"));
         }
 
-        static bool IsBinDir(string d) { return !string.IsNullOrEmpty(d) && File.Exists(Path.Combine(d, "vodka.exe")); }
+        // The runner's folder (Runners.cs): one with a runner's program in it or in its "bin", whatever the
+        // runner is called; one picked by hand also counts with any program, as long as it has a mods folder.
+        static bool IsBinDir(string d) { return Runners.ModsDirs(d, "carloader.dll", true).Count > 0; }
 
         // Folders near the program, then near the larp folder ManualVI knows (its settings.txt), two levels down.
         static IEnumerable<string> NearDirs()
@@ -864,18 +866,17 @@ namespace Czft
         }
 
         static string FindGameDir() { return NearDirs().FirstOrDefault(IsGameDir) ?? ""; }
-        static string FindBinDir() { return NearDirs().FirstOrDefault(IsBinDir) ?? ""; }
+        static string FindBinDir() { return NearDirs().Select(Runners.Here).FirstOrDefault(d => d != null) ?? ""; }
 
         void BrowseBin()
         {
             if (busy) return;
-            using (var d = new FolderBrowserDialog { Description = "اختار مجلد اللعبة اللي فيه vodka.exe (Larp\\bin)" })
+            using (var d = new FolderBrowserDialog { Description = "اختار مجلد اللانشر اللي تشغّل منه اللعبة (أي لانشر: المجلد اللي فيه برنامجه أو فيه مجلد mods)" })
             {
                 if (IsBinDir(bin)) d.SelectedPath = bin;
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 string dir = d.SelectedPath;
-                if (!IsBinDir(dir) && IsBinDir(Path.Combine(dir, "bin"))) dir = Path.Combine(dir, "bin");
-                if (!IsBinDir(dir)) { Ask("ما لقيت vodka.exe في هالمجلد"); return; }
+                if (!IsBinDir(dir)) { Ask("ما لقيت لانشر للعبة ولا مجلد mods في هالمجلد"); return; }
                 bin = dir;
                 SaveSettings();
             }
@@ -894,7 +895,7 @@ namespace Czft
             };
             var t = new TableLayoutPanel { ColumnCount = 3, AutoSize = true, Dock = DockStyle.Fill };
             var gmB = Row(t, "ملفات اللعبة (levels.rpf):", game, null, true);
-            var binB = Row(t, "مجلد vodka.exe:", bin, null, true);
+            var binB = Row(t, "مجلد اللانشر:", bin, null, true);
             var note = new Label { AutoSize = true, ForeColor = Color.FromArgb(170, 170, 185), Margin = new Padding(3, 10, 3, 6),
                 Text = "البرنامج ما يحتاج بلندر ولا أي برنامج ثاني. البيانات وملفات الشغل في:\r\n" + DataDir };
             t.Controls.Add(new Label()); t.Controls.Add(note); t.Controls.Add(new Label());
@@ -905,9 +906,7 @@ namespace Czft
             if (f.ShowDialog(this) == DialogResult.OK)
             {
                 game = gmB.Text.Trim();
-                string b = binB.Text.Trim();
-                if (!IsBinDir(b) && IsBinDir(Path.Combine(b, "bin"))) b = Path.Combine(b, "bin");
-                bin = b;
+                bin = binB.Text.Trim();
                 SaveSettings();
                 Say(Missing() ?? (model == null ? "انحفظت الإعدادات. اسحب ملف الموتر عشان نبدأ" : "انحفظت الإعدادات"));
             }

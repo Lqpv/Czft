@@ -10,14 +10,14 @@
 ## العربية
 
 برنامج يحوّل **ملف موتر** (glb أو gltf أو obj، أو سيارة بصيغ GTA V: ‏yft أو dlc.rpf) إلى ملف سيارة في اللعبة
-(`zft`)، ويحطه مكان سيارة من سيارات اللعبة في **VODKA** (GTA VI، نسخة إكس بوكس **1.0.2.1**). تسحب الملف على
+(`zft`)، ويحطه مكان سيارة من سيارات اللعبة، على **أي لانشر** من عائلة larp (مهما كان اسمه) (GTA VI، نسخة إكس بوكس **1.0.2.1**). تسحب الملف على
 النافذة، وتختار السيارة، وتضغط «حوّل». **ما يحتاج بلندر ولا بايثون ولا أي برنامج ثاني.**
 
 ### المطلوب
 
 - ويندوز 10 أو 11.
 - **ملفات اللعبة**: المجلد اللي فيه `levels.rpf` و `game_scarlett_master.exe`. البرنامج يقرا منها سيارة اللعبة اللي بتستبدلها، وما ينشر منها شي.
-- **VODKA**: مجلد `bin` اللي فيه `vodka.exe` ومجلد `mods`.
+- **لانشر اللعبة**: أي لانشر يحمّل المودات من مجلد `mods` (larp وكل اللي مبني عليه). البرنامج يتعرف عليه بدون ما يعتمد على اسمه.
 - ملف سيارة يحق لك تستخدمه.
 
 ### الصيغ
@@ -29,7 +29,7 @@
 ### التثبيت
 
 1. نزّل `Czft-v….zip` من صفحة الإصدارات (Releases) وفكّه في أي مكان.
-2. شغّل **`Czft.exe`**. يدوّر بنفسه على ملفات اللعبة ومجلد VODKA. واللي ما يلقاه تحدده من الإعدادات (الترس فوق)، ومجلد VODKA من السطر اللي تحت.
+2. شغّل **`Czft.exe`**. يدوّر بنفسه على ملفات اللعبة ومجلد اللانشر. واللي ما يلقاه تحدده من الإعدادات (الترس فوق)، ومجلد اللانشر من السطر اللي تحت.
 
 إذا ويندوز طلع لك "Windows protected your PC" اضغط **More info** وبعدها **Run anyway** (البرنامج مو موقّع).
 
@@ -54,7 +54,7 @@
 
 ### carloader.dll
 
-مود صغير ينحط في مجلد `mods` حق VODKA. أي ملف في `mods\carloader` تقراه اللعبة بدل ملفها اللي بنفس الاسم
+مود صغير ينحط في مجلد `mods` حق اللانشر (أي لانشر). أي ملف في `mods\carloader` تقراه اللعبة بدل ملفها اللي بنفس الاسم
 (`meritlx_hi.zft` بدل موديل `meritlx_hi`). سجله في `logs\carloader.log`. عشان ترجّع السيارة الأصلية احذف ملفها
 من `mods\carloader`، وعشان تشيل المود كله احذف `carloader.dll` والمجلد.
 
@@ -69,7 +69,7 @@
 - يستبدل **شكل** السيارة بس: القيادة والصوت والعجلات تبقى حقت سيارة اللعبة، وجسم التصادم يبقى حقها (فاختر سيارة قريبة من حجم موترك).
 - الألوان من سيارة اللعبة: الصبغ يتلون من الكراج، وصور (textures) الموتر الأصلية ما تنتقل.
 - قائمة السيارات فيها 129 سيارة (سيدان، كوبيه، دفع رباعي، بيك أب، فانات وغيرها)، والدراجات مو منها.
-- نسخة اللعبة 1.0.2.1 بس. مجرّب مع VODKA.
+- نسخة اللعبة 1.0.2.1 بس. مجرّب في اللعبة مع VODKA، واللانشرات الثانية من نفس العائلة تحمّله بنفس الطريقة.
 - كل ملفات البرنامج وملفات الشغل في مجلد `data` جنب البرنامج.
 
 ### شكر
@@ -86,7 +86,7 @@
 ## English
 
 Czft turns a **car model file** (glb, gltf or obj, or a car in GTA V formats: yft or dlc.rpf) into a game car file
-(`zft`) and puts it in the place of one of the game's cars in **VODKA** (GTA VI, Xbox build **1.0.2.1**). Drop the
+(`zft`) and puts it in the place of one of the game's cars, on **any runner** of larp's family, whatever it is called (GTA VI, Xbox build **1.0.2.1**). Drop the
 file on the window, pick the car, press convert. **No Blender, no Python, nothing else to install.**
 
 ### Requirements
@@ -94,7 +94,7 @@ file on the window, pick the car, press convert. **No Blender, no Python, nothin
 - Windows 10 or 11.
 - **The game files**: the folder with `levels.rpf` and `game_scarlett_master.exe`. Czft reads the car it replaces from
   them; nothing of the game is shipped.
-- **VODKA**: the `bin` folder with `vodka.exe` and its `mods` folder.
+- **The game's runner**: any runner that loads mods from a `mods` folder (larp and all its forks). The program tells it without going by its name.
 - A car model you have the right to use.
 
 ### Formats
@@ -108,8 +108,8 @@ file on the window, pick the car, press convert. **No Blender, no Python, nothin
 ### Install
 
 1. Download `Czft-v….zip` from the Releases page and unzip it anywhere.
-2. Run **`Czft.exe`**. It finds the game files and VODKA by itself. Set what it cannot find in the settings
-   (the gear at the top), and the VODKA folder from the bottom line.
+2. Run **`Czft.exe`**. It finds the game files and the runner's folder by itself. Set what it cannot find in the
+   settings (the gear at the top), and the runner's folder from the bottom line.
 
 If Windows shows "Windows protected your PC", click **More info**, then **Run anyway** (the app is not signed).
 
@@ -140,7 +140,7 @@ with `paint` or `body`. On an error, the details are in `data\last-run.log`.
 
 ### carloader.dll
 
-A small mod for VODKA's `mods` folder. Any file in `mods\carloader` is read by the game in place of its own file of the
+A small mod for the runner's `mods` folder (any runner). Any file in `mods\carloader` is read by the game in place of its own file of the
 same name (`meritlx_hi.zft` for the model `meritlx_hi`). Log: `logs\carloader.log`. Delete a file from
 `mods\carloader` to get the game's car back; delete `carloader.dll` and the folder to remove the mod.
 
@@ -156,7 +156,7 @@ start again. Your settings and files in `data` are kept.
   body (so pick a car near your model's size).
 - Colours come from the game car: the paint takes the garage's colours; the model's own textures are not carried over.
 - 129 cars to choose from (sedans, coupes, SUVs, pickups, vans and more); no bikes.
-- Game build 1.0.2.1 only. Tested with VODKA.
+- Game build 1.0.2.1 only. Tested in the game with VODKA; the other runners of the family load it the same way.
 - Everything Czft writes stays in the `data` folder beside it.
 
 ### Thanks
