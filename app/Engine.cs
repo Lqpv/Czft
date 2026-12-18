@@ -1,11 +1,13 @@
-// Engine.cs: the converter itself. Czft.exe runs it as a second copy of its own (Czft.exe --engine ...), so a long
+﻿// Engine.cs: the converter itself. Czft.exe runs it as a second copy of its own (Czft.exe --engine ...), so a long
 // conversion never freezes the window.
 //
 //   --engine probe <model file>                    -> work folder, the model's measures, cars ranked
 //   --engine prep  <work folder> <car> [--flip] [--stretch]
 //                                                  -> the model fitted on that car, two preview pictures
-//   --engine build <work folder> [--install <runner's folder>]
-//                                                  -> <car>_hi.zft (and into the runner's mods\carloader)
+//   --engine build <work folder> [--install <runner's folder> [--archive]]
+//                                                  -> <car>_hi.zft (and into the runner's mods\carloader; with
+//                                                     --archive, inside the game's own levels.rpf: Install.cs)
+//   --engine restore [--mods <runner's folder>]    -> the game's own levels.rpf back
 //
 // Prints @P <percent> <message> while it works, @R <json> at the end, @E <message> on a failure.
 // Its files (game files read once, the work folders, settings.json) go in the data folder: CZFT_DATA, or data\
@@ -35,6 +37,7 @@ namespace Czft
     class PartInfo
     {
         public string Part, Local, Hash; public int Shader, Verts, Tris; public bool Skinned;      // Local: the key without its level
+        public bool Uv;                                                                              // texture coordinates in a form Fill.cs writes
         public List<KeyValuePair<string, int>> BoneCount = new List<KeyValuePair<string, int>>();
     }
 
@@ -65,8 +68,15 @@ namespace Czft
                 else if (cmd == "prep" && argv.Length > 2) Prep(argv[1], argv[2], argv.Contains("--flip"), argv.Contains("--stretch"), 1.0, false);
                 else if (cmd == "build" && argv.Length > 1)
                 {
-                    int i = Array.IndexOf(argv, "--install");
-                    Build(argv[1], i >= 0 && i + 1 < argv.Length ? argv[i + 1] : null);
+                    // --install <the runner's folder>: put the files in its mods. --mods <the same>: only look there
+                    // for the pictures other converted cars have taken.
+                    int i = Array.IndexOf(argv, "--install"), k = Array.IndexOf(argv, "--mods");
+                    Build(argv[1], i >= 0 && i + 1 < argv.Length ? argv[i + 1] : null, k >= 0 && k + 1 < argv.Length ? argv[k + 1] : null, argv.Contains("--archive"));
+                }
+                else if (cmd == "restore")
+                {
+                    int k = Array.IndexOf(argv, "--mods");
+                    Restore(k >= 0 && k + 1 < argv.Length ? argv[k + 1] : null);
                 }
                 else throw new Failure("أمر غير معروف");
                 return 0;
@@ -196,6 +206,7 @@ namespace Czft
                 var info = new PartInfo { Part = g.Key, Local = g.Model + "." + g.Index, Hash = Zft.ShaderHash(s.Res, s.Drawable, g.Shader).ToString("x8"), Shader = g.Shader, Verts = p.Count, Tris = p.Tris.Length / 3 };
                 int[] b = p.BonesAny();
                 info.Skinned = b != null;
+                info.Uv = Texturing.Holds(p);
                 if (b != null)
                 {
                     var count = new Dictionary<int, int>(); var order = new List<int>();
@@ -213,7 +224,7 @@ namespace Czft
         const string Interior = @"^(interior|steering.*|dash.*|gas|brake|clutch|shifter.*|sunvisor.*|mirror_mount|handbrake|gear.*)$";
         static readonly Dictionary<string, int> Caps = new Dictionary<string, int> {
             { "paint", 50000 }, { "paintdoor", 45000 }, { "trim", 45000 }, { "interior", 45000 }, { "seats", 25000 }, { "doorinner", 30000 },
-            { "glass", 8000 }, { "lens", 12000 }, { "lightinner", 8000 }, { "emissive", 3000 } };
+            { "glass", 8000 }, { "lens", 12000 }, { "lightinner", 8000 }, { "emissive", 3000 }, { "decal", 6000 } };
 
         static int Count(PartInfo p, string rx) { return p.BoneCount.Where(b => Regex.IsMatch(b.Key, rx)).Sum(b => b.Value); }
         static double Share(PartInfo p, string rx)
@@ -259,6 +270,12 @@ namespace Czft
             r["doorinner"] = Largest(free.Where(p => Share(p, @"^doorcard_") > 0.5 && p.Part != r["interior"] && p.Part != r["seats"]), tris) ?? r["interior"];
             r["paintdoor"] = Largest(free.Where(p => paint != null && p.Shader == paint.Shader && Share(p, @"^(door_|boot|bonnet)") > 0.4 && !r.Values.Contains(p.Part)), tris) ?? r["paint"];
             foreach (string k in r.Keys.ToList()) if (r[k] == null) r[k] = r["trim"];
+            // Logos and lettering (see-through pictures laid over the body) take a part of the see-through material
+            // the lights' covers draw with, when the game car has one whose material is not the covers' own. A car
+            // without one has no role "decal": those pieces are left out.
+            PartInfo lens = parts.FirstOrDefault(p => p.Part == r["lens"] && p.Hash == "389206d1");
+            string decal = lens == null ? null : Largest(parts.Where(p => p.Hash == "389206d1" && p.Uv && p.Skinned && p.Shader != lens.Shader), tris);
+            if (decal != null) r["decal"] = decal;
             budget = new Dictionary<string, int>();
             foreach (var kv in r)
             {
@@ -353,7 +370,7 @@ namespace Czft
         static readonly Dictionary<string, Color> RoleColour = new Dictionary<string, Color> {
             { "paint", Color.FromArgb(226, 88, 34) }, { "paintdoor", Color.FromArgb(226, 88, 34) }, { "trim", Color.FromArgb(52, 53, 60) },
             { "glass", Color.FromArgb(150, 150, 215, 250) }, { "lens", Color.FromArgb(255, 242, 77) }, { "lightinner", Color.FromArgb(245, 245, 245) },
-            { "emissive", Color.FromArgb(255, 51, 51) }, { "seats", Color.FromArgb(128, 77, 153) }, { "interior", Color.FromArgb(217, 191, 115) },
+            { "emissive", Color.FromArgb(255, 51, 51) }, { "seats", Color.FromArgb(128, 77, 153) }, { "interior", Color.FromArgb(217, 191, 115) }, { "decal", Color.FromArgb(235, 235, 240) },
             { "doorinner", Color.FromArgb(217, 191, 115) } };
 
         // Two ways to put a model on a game car. The usual one keeps the model's own size and moves the game car's
@@ -373,7 +390,8 @@ namespace Czft
             if (!quiet) Say(8, "أعرف قطع " + carName);
             Stock stock = LoadStock(name);
             Dictionary<string, string> roles; List<string> keep; Dictionary<string, int> budget;
-            Plan(Parts(stock), out roles, out keep, out budget);
+            List<PartInfo> stockParts = Parts(stock);
+            Plan(stockParts, out roles, out keep, out budget);
             foreach (string k in budget.Keys.ToList()) budget[k] = (int)(budget[k] * scale);
             if (!quiet) Say(14, "أفتح الموتر");
             Measures m;
@@ -433,6 +451,26 @@ namespace Czft
                 pieces.Add(p);
             }
             if (pieces.Count == 0) throw new Failure("ما بقى من الموتر شي بعد شيل العجلات: أسماء القطع ما انعرفت");
+            // A model's lamps keep the game car's light material (the one that glows) while they fit its light part.
+            // The lamps of the model's extras (light bars, spot lamps), and whatever is over that part's room, are
+            // drawn as trim with the model's own pictures instead of being crushed into that one part.
+            if (model.Kind == "gta5" && model.Pictures != null && roles.ContainsKey("trim"))
+            {
+                int room = (int)(Caps["lightinner"] * scale), held = 0;
+                foreach (var p in pieces.Where(q => q.Role == "lightinner").OrderBy(q => q.Tris).ToList())
+                {
+                    bool extra = Regex.IsMatch(p.Bone ?? "", @"^(extra|misc)_");
+                    if (!extra && held + p.Tris <= room) { held += p.Tris; continue; }
+                    if (p.UV != null && model.Pictures.ContainsKey(p.Texture ?? "")) p.Role = "trim";
+                    else if (!extra) held += p.Tris;
+                }
+            }
+            if (!quiet) Say(36, "أنقل صور الموتر");
+            bool pictures = Pictures(work, model, pieces);
+            pieces.RemoveAll(p => p.Role == "decal" && p.Image < 0);       // a logo without its picture is a blank patch
+            if (pictures) notes.Add(new Note { Level = Check.Good, Tag = "pictures" });
+            else if (model.Kind == "gta5") notes.Add(new Note { Level = Check.Info, Tag = "pictures",
+                Text = "صور الموتر: ما لقيت ملف صوره (.ytd) جنبه، فالتفاصيل والداخلية بتطلع بشكل سيارة اللعبة. حط الملف جنب الموتر وأعد" });
             if (!quiet) Say(40, "أوزع القطع وأخففها");
             var load = new Dictionary<string, int>();
             foreach (var p in pieces)
@@ -441,6 +479,7 @@ namespace Czft
                 if (p.Role == "interior" || p.Role == "seats") p.Rigid = null;
                 load[p.Part] = (load.ContainsKey(p.Part) ? load[p.Part] : 0) + p.Tris;
             }
+            if (pictures) Spread(pieces, stockParts, roles, keep, load, budget, scale);
             notes.AddRange(Parts(model, pieces, stock, car, load, budget, stockAxles == null,
                 stockAxles != null && (facts.Radius > 0 && (Math.Abs(frontHalf - (flip ? m.TrackRear : m.TrackFront) * s / 2) > 1e-6 || Math.Abs(rearHalf - (flip ? m.TrackFront : m.TrackRear) * s / 2) > 1e-6))));
             int done = 0, all = pieces.Sum(p => p.Tris);
@@ -461,6 +500,13 @@ namespace Czft
                 { "car", carName }, { "name", name }, { "wheelbase", car.Wb }, { "track", car.Track }, { "front_axle_y", car.FrontY }, { "axle_z", car.AxleZ },
                 { "box", new[] { car.Lo, car.Hi } }, { "roles", roles }, { "keep", keep }, { "budget", budget }, { "flip", flip }, { "scale", scale }, { "stretch", stretch } };
             if (stockAxles != null) job["axles"] = new[] { frontY, rearY, frontHalf, rearHalf };
+            // where the model's own hinges are, now that it stands on the game car (Hinge.cs)
+            if (model.Bones != null)
+            {
+                var hinges = new Dictionary<string, object>();
+                foreach (var kv in model.Bones) if (Hinge.Hinged.IsMatch(kv.Key)) hinges[kv.Key] = kv.Value.Select(v => Math.Round(v, 4)).ToArray();
+                if (hinges.Count > 0) job["bones"] = hinges;
+            }
             WriteJson(Path.Combine(work, "job.json"), job);
             if (quiet) return;
             // what the window draws: the new body in the colours of its roles, what stays of the game car, the game's
@@ -645,11 +691,143 @@ namespace Czft
         }
 
         // The fitted pieces, kept between the two steps.
+        // ---- The model's own pictures ----------------------------------------------------------------------------
+        // The roles drawn with the model's own pictures: all but the paint (it takes the garage's colour), the glass
+        // and the lights (they keep the game's own materials).
+        static readonly HashSet<string> Pictured = new HashSet<string> { "trim", "interior", "seats", "doorinner" };
+
+        // Gives every piece of those roles the number of the picture it draws with, and puts the pictures in the work
+        // folder (tex\<number>.pic). A piece with no picture to read gets a small one of one colour: its texture's
+        // mean colour, or a dark grey. False when the model brings no pictures (the parts keep the game's look).
+        static bool Pictures(string work, CarModel model, List<Piece> pieces)
+        {
+            string dir = Path.Combine(work, "tex");
+            if (Directory.Exists(dir)) foreach (string f in Directory.GetFiles(dir, "*.pic")) File.Delete(f);
+            if (model.Kind != "gta5" || model.Pictures == null) return false;
+            Directory.CreateDirectory(dir);
+            var index = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var plain = new Dictionary<string, double[]>(StringComparer.OrdinalIgnoreCase);
+            var list = new StringBuilder();              // tex\list.txt: what each number is, for looking into a conversion
+            // how the model lays each picture over and over: its triangles, those that cover more than a turn and a
+            // half of it, and those that cover more turns than the sheet gives a picture (Sheet's four)
+            var laid = new Dictionary<string, int[]>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in pieces)
+            {
+                if (p.UV == null || !Pictured.Contains(p.Role) || string.IsNullOrEmpty(p.Texture)) continue;
+                int[] n;
+                if (!laid.TryGetValue(p.Texture, out n)) laid[p.Texture] = n = new int[3];
+                for (int t = 0; t + 2 < p.T.Length; t += 3)
+                {
+                    double widest = 0;
+                    for (int a = 0; a < 2; a++)
+                    {
+                        double x = p.UV[p.T[t] * 2 + a], y = p.UV[p.T[t + 1] * 2 + a], z = p.UV[p.T[t + 2] * 2 + a];
+                        widest = Math.Max(widest, Math.Max(x, Math.Max(y, z)) - Math.Min(x, Math.Min(y, z)));
+                    }
+                    n[0]++;
+                    if (widest > 1.5) n[1]++;
+                    if (!(widest <= 4.08)) n[2]++;
+                }
+            }
+            foreach (var p in pieces)
+            {
+                bool decal = p.Role == "decal";
+                if (!decal && !Pictured.Contains(p.Role)) continue;
+                string tex = p.Texture ?? "", key = null; Pic pic = null;
+                Func<Pic> get;
+                if (p.UV != null && tex != "" && (decal || !plain.ContainsKey(tex)) && model.Pictures.TryGetValue(tex, out get))
+                {
+                    // (a logo's picture keeps its see-through pixels; the others are made solid)
+                    key = (decal ? "a:" : "t:") + tex;
+                    if (!index.ContainsKey(key))
+                    {
+                        pic = get();
+                        if (pic == null) { key = null; model.Pictures.Remove(tex); }
+                        else
+                        {
+                            while (pic.W > 1024 || pic.H > 1024) pic = pic.Half();
+                            if (!decal) pic.Solid();
+                            // A picture of one colour needs no room on the sheet: its colour will do. So does a
+                            // faint pattern laid over and over (a grain, a weave: every turn of it would take
+                            // room from the pictures that show something), and a picture laid over more times
+                            // than the sheet can give it.
+                            double rough = decal ? 255 : pic.Rough();
+                            int[] n;
+                            if (!laid.TryGetValue(tex, out n)) n = new[] { 1, 0, 0 };
+                            double often = n[1] / (double)Math.Max(1, n[0]), far = n[2] / (double)Math.Max(1, n[0]);
+                            list.AppendLine(string.Format(CultureInfo.InvariantCulture, "   {0}: {1} x {2}, strays {3:0.0} from its mean colour, laid over and over by {4:0.00} of its triangles, too often by {5:0.00}", tex, pic.W, pic.H, rough, often, far));
+                            if (!decal && (rough < 3.5 || far > 0.2 || (often > 0.3 && rough < 16))) { plain[tex] = pic.Mean(); key = null; pic = null; }
+                        }
+                    }
+                }
+                if (key == null && decal) continue;
+                if (key == null)
+                {
+                    double[] c;
+                    if (plain.TryGetValue(tex, out c)) { }
+                    else if (tex == "" || model.Textures == null || !model.Textures.TryGetValue(tex, out c)) c = p.Role == "trim" ? new[] { 0.09, 0.09, 0.10 } : new[] { 0.13, 0.13, 0.14 };
+                    key = string.Format("c:{0:0.00} {1:0.00} {2:0.00}", c[0], c[1], c[2]);
+                    if (!index.ContainsKey(key)) pic = Pic.Colour(c[0], c[1], c[2]);
+                }
+                int at;
+                if (!index.TryGetValue(key, out at))
+                {
+                    at = index.Count; index[key] = at;
+                    pic.Save(Path.Combine(dir, at + ".pic"));
+                    list.AppendLine(at + " " + key + " " + pic.W + " x " + pic.H);
+                }
+                p.Image = at;
+            }
+            File.WriteAllText(Path.Combine(dir, "list.txt"), list.ToString(), new UTF8Encoding(false));
+            return index.Count > 0;
+        }
+
+        // Pieces drawn with the model's pictures are not tied to one part of the game car, as the others are by
+        // their material. A part with more of them than it can hold hands whole pieces to the parts nothing else
+        // uses, so less of their detail is cut away; and where they share a part with pieces of another kind (a game
+        // car with no trim part of its own), they leave it.
+        static void Spread(List<Piece> pieces, List<PartInfo> parts, Dictionary<string, string> roles, List<string> keep,
+                           Dictionary<string, int> load, Dictionary<string, int> budget, double scale)
+        {
+            var taken = new HashSet<string>(roles.Values);
+            foreach (string k in keep) taken.Add(k);
+            var spare = new Queue<string>(parts.Where(p => IsGeneric(p.Hash) && p.Skinned && p.Uv && !taken.Contains(p.Part)).OrderByDescending(p => p.Verts).Select(p => p.Part));
+            int cap = (int)(45000 * scale);
+            foreach (string part in pieces.Where(p => p.Image >= 0 && p.Role != "decal").Select(p => p.Part).Distinct().ToList())
+            {
+                var mine = pieces.Where(p => p.Part == part && p.Image >= 0).OrderByDescending(p => p.Tris).ToList();
+                int others = pieces.Where(p => p.Part == part && p.Image < 0).Sum(p => p.Tris), own = mine.Sum(p => p.Tris);
+                int room = budget.ContainsKey(part) ? budget[part] : cap;
+                bool mixed = others > 0;
+                if (!mixed && own <= room) continue;
+                // the parts they are dealt over: this one (unless shared), then free ones while the load asks for more
+                var bins = new List<string>(); var size = new List<int>();
+                if (!mixed) { bins.Add(part); size.Add(room); }
+                int need = own - (mixed ? 0 : room);
+                while (spare.Count > 0 && (bins.Count == 0 || need > 0) && bins.Count < mine.Count)
+                {
+                    bins.Add(spare.Dequeue()); size.Add(cap);
+                    need -= cap;
+                }
+                if (bins.Count == 0 || (bins.Count == 1 && bins[0] == part)) continue;
+                var held = new int[bins.Count];
+                foreach (var p in mine)
+                {
+                    int best = 0;
+                    for (int i = 1; i < bins.Count; i++) if (held[i] / (double)size[i] < held[best] / (double)size[best]) best = i;
+                    held[best] += p.Tris;
+                    p.Part = bins[best];
+                }
+                load[part] = others + (mixed ? 0 : held[0]);
+                for (int i = mixed ? 0 : 1; i < bins.Count; i++) { load[bins[i]] = held[i]; budget[bins[i]] = size[i]; }
+            }
+        }
+
         static void SaveMesh(string path, List<Piece> pieces)
         {
             using (var w = new BinaryWriter(new FileStream(path, FileMode.Create, FileAccess.Write), Encoding.UTF8))
             {
-                w.Write(0x31465A43); w.Write(pieces.Count);
+                w.Write(0x32465A43); w.Write(pieces.Count);
                 foreach (var p in pieces)
                 {
                     w.Write(p.Name ?? ""); w.Write(p.Part ?? ""); w.Write(p.Rigid ?? ""); w.Write(p.Role ?? "");
@@ -657,6 +835,9 @@ namespace Czft
                     w.Write(p.N != null);
                     if (p.N != null) Blob(w, p.N, p.N.Length * 8);
                     Blob(w, p.T, p.T.Length * 4);
+                    w.Write(p.Image);
+                    w.Write(p.UV != null);
+                    if (p.UV != null) Blob(w, p.UV, p.UV.Length * 8);
                 }
             }
         }
@@ -674,7 +855,7 @@ namespace Czft
             var res = new List<Piece>();
             using (var r = new BinaryReader(new FileStream(path, FileMode.Open, FileAccess.Read), Encoding.UTF8))
             {
-                if (r.ReadInt32() != 0x31465A43) throw new Failure("ملف العمل قديم: جهّز الموتر من جديد");
+                if (r.ReadInt32() != 0x32465A43) throw new Failure("ملف العمل قديم: جهّز الموتر من جديد");
                 int n = r.ReadInt32();
                 for (int i = 0; i < n; i++)
                 {
@@ -689,6 +870,12 @@ namespace Czft
                     }
                     b = r.ReadBytes(r.ReadInt32());
                     p.T = new int[b.Length / 4]; Buffer.BlockCopy(b, 0, p.T, 0, b.Length);
+                    p.Image = r.ReadInt32();
+                    if (r.ReadBoolean())
+                    {
+                        b = r.ReadBytes(r.ReadInt32());
+                        p.UV = new double[b.Length / 8]; Buffer.BlockCopy(b, 0, p.UV, 0, b.Length);
+                    }
                     res.Add(p);
                 }
             }
@@ -697,15 +884,16 @@ namespace Czft
 
         static Piece Copy(Piece p)
         {
-            return new Piece { Name = p.Name, Material = p.Material, Texture = p.Texture, Bone = p.Bone, Role = p.Role, Rigid = p.Rigid,
-                               P = (double[])p.P.Clone(), N = p.N == null ? null : (double[])p.N.Clone(), T = (int[])p.T.Clone() };
+            return new Piece { Name = p.Name, Material = p.Material, Texture = p.Texture, Bone = p.Bone, Role = p.Role, Rigid = p.Rigid, Image = p.Image, OnSheet = p.OnSheet,
+                               P = (double[])p.P.Clone(), N = p.N == null ? null : (double[])p.N.Clone(), UV = p.UV == null ? null : (double[])p.UV.Clone(), T = (int[])p.T.Clone() };
         }
 
         // One of the car's other files (name_mid: the car from a few metres, with a second level of detail inside;
         // name: the car from far away) with the new body in it, lighter the further the level, and the wheels' bones
         // moved. A level whose body part also holds the wheels (the far file) keeps the game's own shape. False when
         // nothing of the file changed.
-        static bool Further(string name, string path, List<Piece> source, double[] axles, double midY, StringBuilder log)
+        static bool Further(string name, string path, List<Piece> source, double[] axles, double midY, StringBuilder log, Texturing tex, Cage cage,
+                            Dictionary<string, double[]> hinges)
         {
             double[] share = { 0.5, 0.12, 0.05, 0.03 };
             for (int tries = 0; ; tries++)
@@ -743,12 +931,14 @@ namespace Czft
                     }
                     flat.Add(new FlatSpec { Targets = new[] { roles["paint"], roles["paintdoor"] }.Distinct().ToArray(), From = roles["paint"], At = new[] { 0, Math.Round(midY, 3), 5 } });
                 }
-                if (pieces.Count == 0 && !moved) return false;
+                if (pieces.Count == 0 && !moved && (hinges == null || hinges.Count == 0)) return false;
                 try
                 {
                     byte[] rsc = o.Rsc, data = o.Data; double[] blo, bhi; int used;
                     log.AppendLine("file " + name);
-                    if (pieces.Count > 0) data = Filler.Build(o.Data, o.Virt, ref rsc, pieces, keep, flat, line => log.AppendLine(line), out blo, out bhi, out used);
+                    if (tex != null) tex.Parts = 0;
+                    if (pieces.Count > 0) data = Filler.Build(o.Data, o.Virt, ref rsc, pieces, keep, flat, line => log.AppendLine(line), out blo, out bhi, out used, tex, cage);
+                    Hinge.Apply(data, o.Virt, hinges, line => log.AppendLine(line));
                     Zft.WriteLoose(path, data, rsc);
                     return true;
                 }
@@ -759,7 +949,31 @@ namespace Czft
             }
         }
 
-        static void Build(string work, string install)
+        // The game's own levels.rpf back, as it was before the first car went inside it.
+        static void Restore(string known)
+        {
+            string game = Game();
+            var cars = GameFiles.Cars(game);
+            Say(30, "أرجّع ملف اللعبة الأصلي");
+            GameFiles.Restore(game, null);
+            if (known != null)
+                foreach (string mods in Runners.ModsDirs(known, "carloader.dll", true))
+                {
+                    string dir = Path.Combine(mods, "carloader");
+                    try { File.Delete(Path.Combine(dir, GameFiles.Marker)); } catch { }
+                    // the pictures of a car that is the game's own again, unless its loose files are there too
+                    foreach (string car in cars)
+                        try
+                        {
+                            if (!new[] { ".zft", "_mid.zft", "_hi.zft" }.Any(s => File.Exists(Path.Combine(dir, car + s)))) File.Delete(Path.Combine(dir, car + ".ctex"));
+                        }
+                        catch { }
+                }
+            Say(100, "خلص");
+            Result(new Dictionary<string, object> { { "restored", true }, { "cars", cars.ToArray() } });
+        }
+
+        static void Build(string work, string install, string known = null, bool archive = false)
         {
             string jobFile = Path.Combine(work, "job.json");
             if (!File.Exists(jobFile)) throw new Failure("مجلد العمل ناقص: جهّز الموتر من جديد");
@@ -769,6 +983,21 @@ namespace Czft
             Say(10, "أحوّل إلى ملف اللعبة (يطول شوي)");
             var log = new StringBuilder();
             double[] axles = null; double flatY = 0;
+            // The model's own pictures, when it brought any: one sheet for the car's three files, in place of a
+            // picture of the game's that no other converted car in the game's mods folders has taken.
+            var modsDirs = install == null ? new List<string>() : Runners.ModsDirs(install, "carloader.dll", true);
+            var seen = install != null || known == null ? modsDirs : Runners.ModsDirs(known, "carloader.dll", true);
+            Texturing tex = null; string sheetFile = Path.Combine(work, carName + ".ctex");
+            // the crash cage every new vertex takes its place in: it is in the car's far file
+            Car listed = Cars().FirstOrDefault(c => c.Name == carName);
+            string farName = listed == null ? null : Extract(Game(), listed, "", false);
+            Cage cage = farName == null ? null : Cage.Read(LoadStock(farName).Res);
+            if (cage == null) log.AppendLine("no crash cage found for this car: the new vertices keep the places of the game car's nearest ones");
+            // The hinges move only when all three files of the car can be written: they must agree on every bone.
+            bool three = farName != null && Extract(Game(), listed, "_mid", false) != null;
+            Dictionary<string, double[]> ownBones = !job.ContainsKey("bones") ? null
+                : ((Dictionary<string, object>)job["bones"]).ToDictionary(kv => kv.Key, kv => Seq(kv.Value).Select(Num).ToArray());
+            Dictionary<string, double[]> hinges = null;
             for (int tries = 0; ; tries++)
             {
                 var roles = (Dictionary<string, object>)job["roles"];
@@ -781,11 +1010,26 @@ namespace Czft
                 axles = job.ContainsKey("axles") ? Seq(job["axles"]).Select(Num).ToArray() : null;
                 Stock stock = LoadStock(name);
                 List<Piece> pieces = LoadMesh(Path.Combine(work, "model.mesh"));
+                tex = null;
+                if (pieces.Any(p => p.Image >= 0))
+                {
+                    Say(12, "أرتب صور الموتر");
+                    Sheet sheet = Sheet.Make(n => Pic.Load(Path.Combine(work, "tex", n + ".pic")), pieces);
+                    if (sheet != null)
+                    {
+                        tex = new Texturing { Sheet = sheet, Carrier = Carriers.Pick(seen.Select(m => Path.Combine(m, "carloader")), carName).Name };
+                        log.AppendLine(string.Format("pictures: {0} on the sheet ({1} made smaller, to {2:0} pixels a metre), in place of the game's {3:x16}", sheet.Count, sheet.Shrunk, sheet.Density, tex.Carrier));
+                    }
+                }
                 try
                 {
                     byte[] rsc = stock.Rsc; double[] lo, hi; int used;
                     if (axles != null && !Zft.MoveAxles(stock.Data, stock.Virt, axles[0], axles[1], axles[2], axles[3])) throw new Failure("عظام عجلات سيارة اللعبة ما انعرفت");
-                    byte[] data = Filler.Build(stock.Data, stock.Virt, ref rsc, pieces, keep, flat, line => log.AppendLine(line), out lo, out hi, out used);
+                    var panels = new Panels();
+                    byte[] data = Filler.Build(stock.Data, stock.Virt, ref rsc, pieces, keep, flat, line => log.AppendLine(line), out lo, out hi, out used, tex, cage, panels);
+                    if (tex != null && tex.Parts == 0) tex = null;          // the game car has nothing to draw them with
+                    hinges = three ? Hinge.Targets(Zft.Bones(stock.Res, stock.Drawable), panels, ownBones, line => log.AppendLine(line)) : null;
+                    Hinge.Apply(data, stock.Virt, hinges, line => log.AppendLine(line));
                     Say(90, "أكتب الملف");
                     Zft.WriteLoose(outFile, data, rsc);
                     break;
@@ -803,41 +1047,64 @@ namespace Czft
             // get the same body, lighter, and the same wheel bones; without them the car turns back into the game's
             // own a few metres off.
             var files = new List<string> { outFile };
-            Car listed = Cars().FirstOrDefault(c => c.Name == carName);
+            if (tex != null)
+            {
+                Say(91, "أكتب صور الموتر");
+                Carriers.Write(sheetFile, Carriers.All().First(c => c.Name == tex.Carrier), GameTex.Build(tex.Sheet.Picture));
+                files.Add(sheetFile);
+            }
+            else if (File.Exists(sheetFile)) File.Delete(sheetFile);
             foreach (string suffix in new[] { "_mid", "" })
             {
                 string other = listed == null ? null : Extract(Game(), listed, suffix, false);
                 if (other == null) continue;
                 Say(suffix == "_mid" ? 92 : 94, "أجهز شكل السيارة من بعيد");
                 string path = Path.Combine(work, other + ".zft");
-                if (Further(other, path, LoadMesh(Path.Combine(work, "model.mesh")), axles, flatY, log)) files.Add(path);
+                if (Further(other, path, LoadMesh(Path.Combine(work, "model.mesh")), axles, flatY, log, tex, cage, hinges)) files.Add(path);
             }
             File.WriteAllText(Path.Combine(work, "build.log"), log.ToString(), new UTF8Encoding(false));
-            var done = new Dictionary<string, object> { { "file", outFile }, { "size", new FileInfo(outFile).Length }, { "car", carName } };
+            var done = new Dictionary<string, object> { { "file", outFile }, { "size", new FileInfo(outFile).Length }, { "car", carName }, { "files", files.Select(Path.GetFileName).ToArray() } };
             if (install != null)
             {
-                Say(95, "أركبها في اللعبة");
+                Say(95, archive ? "أركبها داخل ملفات اللعبة" : "أركبها في اللعبة");
                 // The runner's mods folder, whatever the runner is called (Runners.cs); each one, if there are two.
-                var all = Runners.ModsDirs(install, "carloader.dll", true);
+                var all = modsDirs;
                 if (all.Count == 0) throw new Failure("ما لقيت لانشر للعبة ولا مجلد mods في: " + install);
                 string dll = Path.Combine(App, "carloader.dll");
                 if (!File.Exists(dll)) throw new Failure("ما لقيت carloader.dll جنب البرنامج");
                 string target = null;
+                var loose = files;
+                if (archive)
+                {
+                    // The second way: the car's files inside the game's own archive (Install.cs). Its pictures
+                    // still go through the loader, which also makes the game take the changed archive.
+                    if (listed == null) throw new Failure("ما أعرف مجموعة هالسيارة في ملفات اللعبة: ركّبها بالطريقة العادية");
+                    var inside = files.Where(f => f.EndsWith(".zft", StringComparison.OrdinalIgnoreCase)).ToList();
+                    try { target = GameFiles.Install(Game(), Data, listed.Group, carName, inside, s => log.AppendLine(s), s => Say(96, s)); }
+                    finally { File.WriteAllText(Path.Combine(work, "build.log"), log.ToString(), new UTF8Encoding(false)); }
+                    loose = files.Where(f => !inside.Contains(f)).ToList();
+                }
                 foreach (string mods in all)
                 {
                     Directory.CreateDirectory(Path.Combine(mods, "carloader"));
                     if (target == null) target = Path.Combine(mods, "carloader", name + ".zft");
-                    // the car's other files from an earlier conversion would keep its wheels moved
-                    foreach (string suffix in new[] { "", "_mid" })
+                    // the car's other files from an earlier conversion would keep its wheels moved, and its pictures
+                    // would go on being handed to the game; loose files of a car now inside the archive would be
+                    // handed to the game in place of the archive's
+                    foreach (string suffix in new[] { ".zft", "_mid.zft", "_hi.zft", ".ctex" })
                     {
-                        string old = Path.Combine(mods, "carloader", carName + suffix + ".zft");
-                        if (File.Exists(old) && !files.Any(f => Path.GetFileName(f) == Path.GetFileName(old))) File.Delete(old);
+                        string old = Path.Combine(mods, "carloader", carName + suffix);
+                        if (File.Exists(old) && !loose.Any(f => Path.GetFileName(f) == Path.GetFileName(old))) File.Delete(old);
                     }
-                    foreach (string f in files) File.Copy(f, Path.Combine(mods, "carloader", Path.GetFileName(f)), true);
+                    foreach (string f in loose) File.Copy(f, Path.Combine(mods, "carloader", Path.GetFileName(f)), true);
+                    if (archive)
+                        File.WriteAllText(Path.Combine(mods, "carloader", GameFiles.Marker), "Czft put cars inside the game's own archive (levels.rpf).\r\n"
+                            + "While this file is here carloader.dll makes the game take the changed archive. Czft removes it when it puts the game's own file back.\r\n", new UTF8Encoding(false));
                     string dllTarget = Path.Combine(mods, "carloader.dll");
                     if (!File.Exists(dllTarget) || !File.ReadAllBytes(dllTarget).SequenceEqual(File.ReadAllBytes(dll))) File.Copy(dll, dllTarget, true);
                 }
                 done["installed"] = target;
+                if (archive) done["archive"] = true;
             }
             Say(100, "خلص");
             Result(done);

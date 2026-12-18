@@ -30,6 +30,9 @@ namespace Czft
         public bool Fault;                  // the check found something wrong with it on this car (red in the preview)
         public double[] P;                  // x y z a vertex
         public double[] N;                  // normals, or null
+        public double[] UV;                 // u v a vertex: the file's own texture coordinates (v down), or null
+        public int Image = -1;              // the picture it draws with (a number in the work folder's list), or -1
+        public bool OnSheet;                // UV are already places on the car's sheet of pictures (Tex.cs)
         public int[] T;                     // three vertex numbers a triangle
         public int Tris { get { return T.Length / 3; } }
         public int Verts { get { return P.Length / 3; } }
@@ -54,6 +57,7 @@ namespace Czft
         public bool FrontKnown;             // the file says where the front is (+Y)
         public int Doors = -1;              // door count when the file tells it
         public Dictionary<string, double[]> Textures;   // texture name -> its plain colour r g b and the see-through share
+        public Dictionary<string, Func<Pic>> Pictures;  // texture name -> its pixels, read when asked for
         public Dictionary<string, double[]> Bones;      // bone name -> its place, when the file has a skeleton
 
         public static CarModel Load(string path, Action<int, string> say)
@@ -88,6 +92,7 @@ namespace Czft
                 Apply(p.P, m, true);
                 if (p.N != null) { Apply(p.N, m, false); Normalise(p.N); }
             }
+            if (Bones != null) foreach (double[] b in Bones.Values) Apply(b, m, true);
         }
 
         public static void Apply(double[] v, double[] m, bool move)

@@ -74,7 +74,7 @@ namespace Czft
 
     class App : Form
     {
-        public const string AppVersion = "1.2.0";
+        public const string AppVersion = "1.3.0";
         const string Repo = "Lqpv/Czft";
         const string Name_ = "Czft";
         const float W = 1000, H = 640;
@@ -86,6 +86,7 @@ namespace Czft
         // settings
         string game = "", bin = "";
         bool install = true;
+        bool archive;                       // the second way of installing: inside the game's own levels.rpf (Install.cs)
 
         // what is on screen
         string model, work, status = "", hover;
@@ -406,7 +407,7 @@ namespace Czft
             AddHot("model", r, () => { if (!busy) PickModel(); });
         }
 
-        const int Rows = 10;
+        const int Rows = 9;
         const float RowH = 27, ListTop = 196;
         static readonly Color Green = Color.FromArgb(90, 220, 120), Red = Color.FromArgb(244, 96, 96), Soft = Color.FromArgb(150, 170, 215);
 
@@ -502,7 +503,25 @@ namespace Czft
 
         void DrawSwitches(Graphics g)
         {
-            Switch(g, "install", 486, "ركّبها في اللعبة على طول", "mods\\carloader", install, () => { if (!busy) { install = !install; SaveSettings(); } });
+            Switch(g, "install", 458, "ركّبها في اللعبة على طول", archive && install ? "levels.rpf" : "mods\\carloader", install, () => { if (!busy) { install = !install; SaveSettings(); } });
+            Switch(g, "archive", 488, "داخل ملفات اللعبة نفسها", install ? "خيار إضافي" : "يبي التركيب", archive && install, ToggleArchive);
+        }
+
+        // The second way is explained once, when it is turned on: it is the one that writes in the game's own file.
+        void ToggleArchive()
+        {
+            if (busy) return;
+            if (!install) { install = true; }
+            else if (archive) { archive = false; SaveSettings(); Invalidate(); return; }
+            archive = Ask("هالطريقة تكتب الموتر داخل ملف اللعبة levels.rpf نفسه، مكان ملفات السيارة الأصلية (نفس طريقة باكات السيارات اللي تبدّل ملفات اللعبة)، بدل ملفات mods\\carloader.\r\n\r\n"
+                + "• قبل أي تغيير ينحفظ اللي بيتغيّر من ملف اللعبة في مجلد " + GameFiles.BackupDir + " جنبه، وترجّع الملف الأصلي بأي وقت من الإعدادات.\r\n"
+                + "• ملف اللعبة يكبر من 150 إلى 700 ميقا لكل فئة سيارات تركّب فيها (مرة وحدة للفئة).\r\n"
+                + "• اللعبة لازم تكون مسكّرة وقت التركيب.\r\n"
+                + "• carloader.dll يبقى في mods: هو اللي يخلّي اللعبة تقبل الملف المعدّل، وصور الموتر تجي منه.\r\n"
+                + "• شكل الموتر وتضرره نفس الطريقة العادية بالضبط: اللي يتغيّر مكان الملفات بس.\r\n\r\n"
+                + "تفعّلها؟", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
+            SaveSettings();
+            Invalidate();
         }
 
         void DrawMainButton(Graphics g)
@@ -517,7 +536,7 @@ namespace Czft
                 using (var b = new LinearGradientBrush(br, Hov("main") ? Color.FromArgb(235, 235, 240) : Color.White, Hov("main") ? Color.FromArgb(205, 205, 212) : Color.FromArgb(222, 222, 228), 90f))
                     g.FillPath(b, p);
             }
-            string label = busy ? (percent >= 0 ? "يشتغل...  " + percent + "%" : "يشتغل...") : install ? "حوّل وركّب" : "حوّل";
+            string label = busy ? (percent >= 0 ? "يشتغل...  " + percent + "%" : "يشتغل...") : install ? (archive ? "حوّل وركّب داخل اللعبة" : "حوّل وركّب") : "حوّل";
             Txt(g, label, F(20, true), busy || !ready ? A(200, 255, 255, 255) : Color.FromArgb(20, 18, 28), br, 1);
             if (ready) AddHot("main", br, Build);
 
@@ -801,6 +820,7 @@ namespace Czft
             game = Get(s, "game"); bin = Get(s, "bin");
             object inst;
             if (s != null && s.TryGetValue("install", out inst) && inst is bool) install = (bool)inst;
+            if (s != null && s.TryGetValue("archive", out inst) && inst is bool) archive = (bool)inst;
             bool changed = false;
             if (!IsGameDir(game)) { game = FindGameDir(); changed |= game != ""; }
             if (!IsBinDir(bin)) { bin = FindBinDir(); changed |= bin != ""; }
@@ -810,7 +830,7 @@ namespace Czft
         void SaveSettings()
         {
             var s = new Dictionary<string, object>();
-            s["game"] = game; s["bin"] = bin; s["install"] = install;
+            s["game"] = game; s["bin"] = bin; s["install"] = install; s["archive"] = archive;
             try { File.WriteAllText(SettingsFile, json.Serialize(s), new UTF8Encoding(false)); } catch { }
         }
 
@@ -899,6 +919,24 @@ namespace Czft
             var note = new Label { AutoSize = true, ForeColor = Color.FromArgb(170, 170, 185), Margin = new Padding(3, 10, 3, 6),
                 Text = "البرنامج ما يحتاج بلندر ولا أي برنامج ثاني. البيانات وملفات الشغل في:\r\n" + DataDir };
             t.Controls.Add(new Label()); t.Controls.Add(note); t.Controls.Add(new Label());
+            // the game's own file, when cars were put inside it (the second way of installing)
+            bool restore = false;
+            if (GameFiles.Changed(game))
+            {
+                var cars = GameFiles.Cars(game);
+                var back = Btn("رجّع ملف اللعبة الأصلي");
+                back.Click += delegate
+                {
+                    if (Ask("يرجع ملف اللعبة levels.rpf مثل ما كان قبل أول تركيب داخله، والسيارات اللي داخله ترجع سيارات اللعبة الأصلية"
+                        + (cars.Count > 0 ? " (" + string.Join("، ", cars.ToArray()) + ")" : "") + ".\r\n\r\nاللعبة لازم تكون مسكّرة. تكمل؟", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                    restore = true;
+                    f.DialogResult = DialogResult.Cancel;
+                };
+                t.Controls.Add(new Label { Text = "داخل ملف اللعبة:", AutoSize = true, Margin = new Padding(3, 8, 3, 3) });
+                t.Controls.Add(new Label { AutoSize = true, Margin = new Padding(3, 8, 3, 3), ForeColor = Color.FromArgb(255, 200, 110),
+                    Text = cars.Count > 0 ? cars.Count + " سيارة: " + string.Join("، ", cars.ToArray()) : "ملف اللعبة معدّل من هالبرنامج" });
+                t.Controls.Add(back);
+            }
             var ok = Btn("احفظ"); ok.DialogResult = DialogResult.OK;
             t.Controls.Add(new Label()); t.Controls.Add(ok);
             f.Controls.Add(t);
@@ -911,6 +949,21 @@ namespace Czft
                 Say(Missing() ?? (model == null ? "انحفظت الإعدادات. اسحب ملف الموتر عشان نبدأ" : "انحفظت الإعدادات"));
             }
             Invalidate();
+            if (restore) RestoreGame();
+        }
+
+        // The game's own levels.rpf back (Install.cs), by the engine like every long job.
+        void RestoreGame()
+        {
+            if (busy) return;
+            if (IsBinDir(bin) && Runners.Running(bin)) { Ask("اللعبة شغّالة: سكّرها أول وبعدين رجّع الملف."); return; }
+            var args = new List<string> { "restore" };
+            if (IsBinDir(bin)) { args.Add("--mods"); args.Add(bin); }
+            Run(args.ToArray(), r =>
+            {
+                Say("رجع ملف اللعبة الأصلي");
+                Ask("رجع ملف اللعبة levels.rpf مثل ما كان، وانحذف مجلد " + GameFiles.BackupDir + ".\r\n\r\nالسيارات اللي كانت داخله رجعت سيارات اللعبة الأصلية. إذا تبيها، حوّلها من جديد بأي طريقة.");
+            });
         }
 
         static Button Btn(string text)
@@ -1007,20 +1060,37 @@ namespace Czft
             {
                 if (!IsBinDir(bin)) { BrowseBin(); if (!IsBinDir(bin)) return; }
                 args.Add("--install"); args.Add(bin);
+                if (archive)
+                {
+                    if (Runners.Running(bin)) { Ask("اللعبة شغّالة، والتركيب داخل ملفاتها يبيها مسكّرة: سكّرها وجرب مرة ثانية."); return; }
+                    args.Add("--archive");
+                }
             }
+            else if (IsBinDir(bin)) { args.Add("--mods"); args.Add(bin); }
             Run(args.ToArray(), r =>
             {
                 lastFile = (string)r["file"];
                 string car = (string)r["car"];
-                if (r.ContainsKey("installed"))
+                if (r.ContainsKey("archive"))
+                {
+                    Say("خلص، وانكتب داخل ملف اللعبة مكان " + car + ". شغّل اللعبة وطلّعها من منيو.");
+                    Ask("خلص التحويل وانكتب الموتر داخل ملف اللعبة مكان " + car + ".\r\n\r\nشغّل اللعبة وطلّع " + car + " من منيو.\r\n\r\n"
+                        + r["installed"] + "\r\n\r\nترجيع ملف اللعبة الأصلي: من الإعدادات.");
+                }
+                else if (r.ContainsKey("installed"))
                 {
                     Say("خلص، وانحط في اللعبة مكان " + car + ". شغّل اللعبة وطلّعها من منيو.");
                     Ask("خلص التحويل وانحطت في اللعبة مكان " + car + ".\r\n\r\nشغّل اللعبة وطلّع " + car + " من منيو.\r\n\r\n" + r["installed"]);
                 }
                 else
                 {
-                    Say("خلص: " + Path.GetFileName(lastFile) + ". حطه في mods\\carloader مع carloader.dll");
-                    Ask("خلص التحويل:\r\n" + lastFile + "\r\n\r\nحطه في mods\\carloader مع carloader.dll");
+                    // the car's files: its three shapes, and its pictures when the model brought any
+                    var made = new List<string>();
+                    if (r.ContainsKey("files")) foreach (object f in (ArrayList)r["files"]) made.Add(f.ToString());
+                    if (made.Count == 0) made.Add(Path.GetFileName(lastFile));
+                    Say("خلص: حط ملفات الموتر كلها في mods\\carloader، و carloader.dll في mods");
+                    Ask("خلص التحويل. الملفات في:\r\n" + Path.GetDirectoryName(lastFile) + "\r\n\r\n" + string.Join("\r\n", made.ToArray())
+                        + "\r\n\r\nحطها كلها في mods\\carloader، وحط carloader.dll اللي جنب البرنامج في mods (بدّل القديم لو موجود).");
                 }
             });
         }

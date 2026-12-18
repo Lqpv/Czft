@@ -195,6 +195,7 @@ namespace Czft
             // the piece again: each corner takes the original vertex at its place whose normal suits the face best
             var newIndex = new Dictionary<int, int>();
             var oP = new List<double>(); var oN = p.N != null ? new List<double>() : null; var oT = new List<int>(live * 3);
+            var oUV = p.UV != null ? new List<double>() : null;
             for (int t = 0; t < nt0; t++)
             {
                 if (!alive[t]) continue;
@@ -203,7 +204,19 @@ namespace Czft
                 for (int k = 0; k < 3; k++)
                 {
                     int w = tri[t * 3 + k], pick = first[w];
-                    if (p.N != null && nextSame[pick] >= 0)
+                    int own = p.T[t * 3 + k];
+                    if (p.UV != null && weld[own] == w) pick = own;        // the corner never moved: its own vertex, with its own place on the picture
+                    else if (p.UV != null && nextSame[pick] >= 0)
+                    {
+                        // moved onto a neighbour: of the vertices there, the one nearest on the picture
+                        double bestGap = double.MaxValue;
+                        for (int o = first[w]; o >= 0; o = nextSame[o])
+                        {
+                            double du = p.UV[o * 2] - p.UV[own * 2], dv = p.UV[o * 2 + 1] - p.UV[own * 2 + 1], gap = du * du + dv * dv;
+                            if (gap < bestGap) { bestGap = gap; pick = o; }
+                        }
+                    }
+                    else if (p.N != null && nextSame[pick] >= 0)
                     {
                         double bestDot = -2;
                         for (int o = first[w]; o >= 0; o = nextSame[o])
@@ -218,11 +231,12 @@ namespace Czft
                         ni = newIndex.Count; newIndex[pick] = ni;
                         oP.Add(p.P[pick * 3]); oP.Add(p.P[pick * 3 + 1]); oP.Add(p.P[pick * 3 + 2]);
                         if (oN != null) { oN.Add(p.N[pick * 3]); oN.Add(p.N[pick * 3 + 1]); oN.Add(p.N[pick * 3 + 2]); }
+                        if (oUV != null) { oUV.Add(p.UV[pick * 2]); oUV.Add(p.UV[pick * 2 + 1]); }
                     }
                     oT.Add(ni);
                 }
             }
-            p.P = oP.ToArray(); p.N = oN != null ? oN.ToArray() : null; p.T = oT.ToArray();
+            p.P = oP.ToArray(); p.N = oN != null ? oN.ToArray() : null; p.UV = oUV != null ? oUV.ToArray() : null; p.T = oT.ToArray();
         }
 
         static long EdgeKey(int a, int b) { return a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a; }

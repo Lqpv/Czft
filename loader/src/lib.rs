@@ -12,11 +12,17 @@
 //! its entries with the streaming modules by a handle; that handle is swapped here for one of the loose
 //! file's, before the registration reads anything of the entry.
 //!
+//! Czft can also put a car's files inside the game's own archive (its second way of installing). The game
+//! checks a signature over every archive's table and refuses a changed one, so while the file
+//! `mods\carloader\archives.txt` is there (Czft writes it, and takes it away when it puts the game's own
+//! file back) that one check is turned off. Nothing else of the game is changed for it.
+//!
 //! Log: `logs\carloader.log` beside the `mods` folder. `CARLOADER=0` turns it off.
 
 #![allow(clippy::missing_safety_doc)]
 
 mod hook;
+mod tex;
 
 use std::collections::HashMap;
 use std::ffi::{CString, c_void};
@@ -39,6 +45,13 @@ const REGISTER_HEAD: [u8; 6] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55];
 /// A second check that the image is this build: the build stamp in its PE header (other mods may already
 /// have hooked code, so the header is checked rather than more code).
 const STAMP: u32 = 0x6af7_83d4;
+/// A small routine that works out a yes/no from an archive's flags (`mov al, [rdx+8]; test al, 1; setz dl`)
+/// and jumps on with it. Car packs that rewrite the game's archives clear it there, and with it cleared the
+/// game takes a table whose signature no longer matches its bytes.
+const SIGNED: usize = 0x8E_C200;
+const SIGNED_HEAD: [u8; 9] = [0x8A, 0x42, 0x08, 0xA8, 0x01, 0x0F, 0x94, 0xC2, 0xE9];
+/// `xor dl, dl; nop`, over the `setz dl` (5 bytes in).
+const UNSIGNED: [u8; 3] = [0x30, 0xD2, 0x90];
 /// The pointer to the table of collections (archives, the loose streamer) a handle's high word picks from.
 const COLLECTIONS: u64 = 0x98D_4B30;
 /// `(collections, handle) -> collection`.
@@ -61,6 +74,8 @@ static OWN: AtomicUsize = AtomicUsize::new(0);
 static BASE: AtomicU64 = AtomicU64::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static SWAPPED: AtomicU32 = AtomicU32::new(0);
+/// Cars were put inside the game's archives (`archives.txt` is there).
+static ARCHIVES: AtomicBool = AtomicBool::new(false);
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 /// name hash -> (type, path) of the loose files found at the start.
 static FILES: OnceLock<HashMap<u64, Vec<(u8, CString)>>> = OnceLock::new();
@@ -107,10 +122,16 @@ fn start() {
     scan(&dir, &mut files, 0);
     let count: usize = files.values().map(Vec::len).sum();
     log(&format!("files found in {}: {count}", dir.display()));
-    if count == 0 {
+    let pictures = tex::load(&dir);
+    let archives = dir.join("archives.txt").is_file();
+    if archives {
+        log("cars inside the game's archives (archives.txt)");
+    }
+    if count == 0 && !pictures && !archives {
         log("nothing to load: no hook");
         return;
     }
+    ARCHIVES.store(archives, Relaxed);
     let _ = FILES.set(files);
     // SAFETY: a notification callback of the right shape, kept for the life of the process.
     unsafe { watch_modules() };
@@ -241,11 +262,32 @@ unsafe fn found(base: usize, size: usize) {
         return;
     }
     BASE.store(base as u64, Relaxed);
-    // SAFETY: the game's mapped code, its first bytes checked by the hook; no game code has run yet.
-    match unsafe { hook::hook_entry(base + REGISTER, &REGISTER_HEAD, on_register) } {
-        Ok(()) => log(&format!("game found at {base:#x}: loose files take the place of the game's own")),
-        Err(e) => log(&format!("game found at {base:#x}, but the hook failed: {e}")),
+    if FILES.get().is_some_and(|f| !f.is_empty()) {
+        // SAFETY: the game's mapped code, its first bytes checked by the hook; no game code has run yet.
+        match unsafe { hook::hook_entry(base + REGISTER, &REGISTER_HEAD, on_register) } {
+            Ok(()) => log(&format!("game found at {base:#x}: loose files take the place of the game's own")),
+            Err(e) => log(&format!("game found at {base:#x}, but the hook failed: {e}")),
+        }
+    } else {
+        log(&format!("game found at {base:#x}"));
     }
+    if ARCHIVES.load(Relaxed) {
+        // SAFETY: inside the mapped image (checked), before any game code runs.
+        unsafe {
+            if bytes_are(base, size, SIGNED + 5, &UNSIGNED) && bytes_are(base, size, SIGNED, &SIGNED_HEAD[..5]) {
+                log("the check of the archive tables' signature is already off (another mod)");
+            } else if !bytes_are(base, size, SIGNED, &SIGNED_HEAD) {
+                log("the check of the archive tables' signature is not where it is in this build: left alone, the game may refuse the changed archive");
+            } else {
+                match hook::patch(base + SIGNED + 5, &UNSIGNED) {
+                    Ok(()) => log("the check of the archive tables' signature is off: the game takes the archive Czft changed"),
+                    Err(e) => log(&format!("turning the signature check off failed: {e}")),
+                }
+            }
+        }
+    }
+    // SAFETY: as above.
+    unsafe { tex::install(base) };
 }
 
 #[repr(C)]

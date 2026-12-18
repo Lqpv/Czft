@@ -71,11 +71,17 @@ namespace Czft
             string sh = p.Material, bone = p.Bone ?? "", tex = (p.Texture ?? "").ToLowerInvariant();
             if (Regex.IsMatch(bone, @"^(wheel|wheelmesh|hub)_|_l[1-9]$|_ng$|lowlod|dummy")) return "wheel";
             if (Regex.IsMatch(bone, @"^(suspension|transmission)_")) return "drop";       // the game car keeps its own running gear
-            if (Has(sh, "licenseplate|badges|decal|blurredrotor|nowater|track")) return "drop";
+            if (Has(sh, "badges|decal")) return "decal";          // logos and lettering laid over the body: kept when the game car can draw them (Engine.cs)
+            if (Has(sh, "licenseplate|blurredrotor|nowater|track")) return "drop";
             bool door = p.Rigid != null;
             if (sh.StartsWith("vehicle_tire")) return "trim";
             if (Has(sh, "vehglass|^glass")) return Has(bone, "light|indicator") || Has(tex, "light") ? "lens" : "glass";
-            if (Has(sh, "lightsemissive|^emissive|emissive_")) return "lightinner";
+            if (Has(sh, "lightsemissive|^emissive|emissive_"))
+            {
+                // (a glowing gauge or screen in the cabin is cabin, not a lamp)
+                if (bone == "dials" || bone == "steeringwheel" || Regex.IsMatch(tex, @"dial|spe+do|gauge|dash|radio|clock|screen")) return "interior";
+                return "lightinner";
+            }
             if (sh.StartsWith("vehicle_paint") || sh == "vehicle_shuts")
             {
                 double[] c;
@@ -188,6 +194,7 @@ namespace Czft
                 {
                     bool want = side == 0;
                     var map = new Dictionary<int, int>(); var P = new List<double>(); var N = p.N != null ? new List<double>() : null; var T = new List<int>();
+                    var UV = p.UV != null ? new List<double>() : null;
                     for (int t = 0; t + 2 < p.T.Length; t += 3)
                     {
                         if (shellIn[Root(up, p.T[t])] != want) continue;
@@ -199,13 +206,14 @@ namespace Czft
                                 ni = map.Count; map[v] = ni;
                                 P.Add(p.P[v * 3]); P.Add(p.P[v * 3 + 1]); P.Add(p.P[v * 3 + 2]);
                                 if (N != null) { N.Add(p.N[v * 3]); N.Add(p.N[v * 3 + 1]); N.Add(p.N[v * 3 + 2]); }
+                                if (UV != null) { UV.Add(p.UV[v * 2]); UV.Add(p.UV[v * 2 + 1]); }
                             }
                             T.Add(ni);
                         }
                     }
                     if (T.Count == 0) continue;
                     var q = new Piece { Name = p.Name + (want ? "" : ".out"), Material = p.Material, Texture = p.Texture, Bone = p.Bone, Rigid = p.Rigid,
-                                        P = P.ToArray(), N = N != null ? N.ToArray() : null, T = T.ToArray() };
+                                        P = P.ToArray(), N = N != null ? N.ToArray() : null, UV = UV != null ? UV.ToArray() : null, Image = p.Image, T = T.ToArray() };
                     res.Add(q);
                     if (want) inside.Add(q);
                 }

@@ -1,5 +1,6 @@
 # built files (the release zip carries them)
 app/Czft.exe
+app/carloader.dll
 loader/target/
 dist/
 # what the app writes

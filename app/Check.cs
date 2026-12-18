@@ -209,7 +209,7 @@ namespace Czft
 
         static readonly Dictionary<string, string> TagName = new Dictionary<string, string> {
             { "size", "المقاس" }, { "wheels", "العجلات" }, { "driver", "السواق" }, { "doors", "الأبواب" }, { "detail", "التفاصيل" },
-            { "paint", "الصبغ" }, { "moving", "القطع المتحركة" }, { "front", "الاتجاه" } };
+            { "paint", "الصبغ" }, { "moving", "القطع المتحركة" }, { "front", "الاتجاه" }, { "pictures", "صور الموتر" } };
 
         public static string NameOf(string tag) { string s; return TagName.TryGetValue(tag, out s) ? s : tag; }
 

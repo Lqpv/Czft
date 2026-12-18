@@ -23,8 +23,9 @@
 ### الصيغ
 
 - **glb / gltf / obj**: اللي يطلع من بلندر أو أي برنامج ثلاثي الأبعاد (File > Export). ملفات `blend` و `fbx` صدّرها glb أول.
-- **سيارات GTA V**: ملف `yft` (والأحسن `اسم_hi.yft`)، وإذا ملف `ytd` جنبه يستفيد منه عشان يفرق الصبغ عن البلاستيك. أو ملف `dlc.rpf`
-  حق مود Add-On كامل، إذا كان مفتوح (مو مشفّر). عجلات GTA V تنشال من نفسها، والأبواب والكبوت والشنطة تبقى تتحرك.
+- **سيارات GTA V**: ملف `yft` (والأحسن `اسم_hi.yft`) **ومعه ملف `ytd` جنبه** (و `اسم+hi.ytd` إذا موجود): منه ينقل **صور الموتر**
+  (الداخلية والطبلون والتفاصيل والشعارات والكتابات). أو ملف `dlc.rpf` حق مود Add-On كامل، إذا كان مفتوح (مو مشفّر).
+  عجلات GTA V تنشال من نفسها، والأبواب والكبوت والشنطة تبقى تتحرك.
 
 ### التثبيت
 
@@ -38,25 +39,49 @@
 1. **اسحب ملف الموتر** على النافذة، أو اضغط على المربع وتختاره، أو أفلته على أيقونة `Czft.exe`. يقيس الموتر: المسافة بين العجلات والعرض وكم باب.
 2. **اختار السيارة**: قائمة سيارات اللعبة، الأنسب فوق، وعلى كل وحدة علامة: أخضر تناسب، أصفر عليها ملاحظة، أحمر ما تناسب. تقدر تكتب اسمها للبحث. يختار الأولى ويعطيك معاينة ثلاثية الأبعاد تدورها بالماوس: الموتر مثل ما بيطلع، بعجلات اللعبة في مكانها ومقاسها، والسواق على كرسي السيارة. إذا طلع مقلوب اضغط «اقلب الأمام والخلف».
    - **الفحص** تحت الصورة يقول لك قبل التحويل: هل المقاس قريب من سيارة اللعبة (صدامها هو اللي يبقى، ويرسم حدوده بخط منقط إذا ما طابق)، هل عجلاتها تدخل في فتحات الموتر، هل السواق يجي في مكانه، وش القطع اللي تبقى مسكّرة (تطلع حمرا في الصورة)، وهل تروح تفاصيل.
-3. **اضغط «حوّل»** (ثواني). تطلع ملفات السيارة (`<السيارة>_hi.zft` وأخواته). وإذا «ركّبها في اللعبة» شغّال يحطها في `mods\carloader` ويحط معها `carloader.dll`. شغّل اللعبة وطلّع السيارة (من منيو مثلاً).
+3. **اضغط «حوّل»** (ثواني). تطلع ملفات السيارة (`<السيارة>_hi.zft` وأخواته، وملف صورها `<السيارة>.ctex` إذا الموتر من GTA V). وإذا «ركّبها في اللعبة» شغّال يحطها في `mods\carloader` ويحط معها `carloader.dll`. شغّل اللعبة وطلّع السيارة (من منيو مثلاً).
 
 **وش يسوي من نفسه:**
 - يلقى عجلات الموتر ويشيلها، لأن اللعبة تركّب عجلات السيارة نفسها.
 - يعرف وحدة القياس، ويدير الموتر إذا كان على المحور الثاني.
 - يخلي الموتر على **مقاسه الحقيقي**، وينقل عجلات سيارة اللعبة لمكان عجلات موترك (المسافة بين المحورين وعرضها)، فتجي في الفتحات حتى لو سيارة اللعبة أطول أو أقصر.
 - يوزع القطع على أجزاء سيارة اللعبة: الصبغ (ويتغير لونه من الكراج)، والبلاستيك، والزجاج، والأنوار، والكراسي، والداخلية. ويخلي الأبواب والكبوت والشنطة تتحرك.
-- يخفف الموتر لين يدخل في حدود اللعبة، ويسوي منه نسخة أخف للمسافات البعيدة.
+- **ينقل صور سيارات GTA V**: الداخلية والطبلون والعدادات والتفاصيل برّا، والشعارات والكتابات اللي على البدي، تطلع بصورها الأصلية وبدقة عالية.
+- يربط **كل نقطة** في الموتر بمكانها هي في قفص الصدمة حق سيارة اللعبة، فلما تصدم ينعفس البدي عفسة طبيعية مثل سيارات اللعبة وما تتمطط منه قطع ولا تطلع أشواك.
+- ينقل **مفاصل الأبواب والكبوت والشنطة** لمكانها في موترك، فالباب يفتح على حافته هو مو على مفصل سيارة اللعبة.
+- يخفف الموتر لين يدخل في حدود اللعبة (ويوزع التفاصيل على أجزاء أكثر عشان يبقى منها أكثر)، ويسوي منه نسخة أخف للمسافات البعيدة.
 
 **إذا ما ضبط:**
 - **ما لقى العجلات**: سمّ قطع الكفرات بأسماء فيها `tire` أو `wheel` قبل التصدير.
 - **الصبغ طلع بلاستيك أو العكس**: سمّ خامة الصبغ بشي فيه `paint` أو `body`.
 - إذا صار خطأ، التفاصيل في `data\last-run.log`.
 
+### التركيب داخل ملفات اللعبة (خيار إضافي)
+
+الطريقة العادية تحط ملفات الموتر في `mods\carloader` وما تلمس ملفات اللعبة. وفيه طريقة ثانية تشغّلها من الزر
+«داخل ملفات اللعبة نفسها»: تكتب ملفات الموتر **داخل `levels.rpf` نفسه** مكان ملفات السيارة الأصلية، مثل باكات السيارات
+اللي تبدّل ملفات اللعبة.
+
+- **قبل أي تغيير** يحفظ البرنامج اللي بيتغيّر من ملف اللعبة (فهرس الأرشيف وطول الملف) في مجلد `Czft-backup` جنب
+  ملفات اللعبة. لا تحذف هالمجلد طول ما فيه سيارات داخل الملف.
+- **الترجيع**: الإعدادات (الترس) ثم «رجّع ملف اللعبة الأصلي». يرجع الملف مثل ما كان بالضبط، بايت ببايت، والسيارات اللي
+  داخله ترجع سيارات اللعبة.
+- ملف اللعبة يكبر من 150 إلى 700 ميقا لكل فئة سيارات تركّب فيها، مرة وحدة للفئة (أرشيف الفئة ينتسخ لآخر الملف ومعه
+  مكان فاضي للسيارات الجاية).
+- اللعبة لازم تكون مسكّرة وقت التركيب والترجيع.
+- `carloader.dll` يبقى مطلوب في `mods`: اللعبة تتأكد من توقيع فهرس الأرشيف وترفض المعدّل، وهو اللي يوقف هالفحص طول ما
+  الملف `mods\carloader\archives.txt` موجود. وصور الموتر (`ctex`) تجي منه مثل الطريقة العادية.
+- شكل الموتر وتضرره **نفس الطريقة العادية بالضبط** (نفس الملفات): اللي يتغيّر مكانها بس.
+- إذا تحدّثت اللعبة أو تغيّر `levels.rpf` من برنامج ثاني بعد التركيب، البرنامج ما يلمسه ويقول لك.
+
 ### carloader.dll
 
 مود صغير ينحط في مجلد `mods` حق اللانشر (أي لانشر). أي ملف في `mods\carloader` تقراه اللعبة بدل ملفها اللي بنفس الاسم
-(`meritlx_hi.zft` بدل موديل `meritlx_hi`). سجله في `logs\carloader.log`. عشان ترجّع السيارة الأصلية احذف ملفها
-من `mods\carloader`، وعشان تشيل المود كله احذف `carloader.dll` والمجلد.
+(`meritlx_hi.zft` بدل موديل `meritlx_hi`)، وملفات `ctex` فيها صور السيارات المحوّلة ويعطيها اللعبة. سجله في
+`logs\carloader.log`. عشان ترجّع السيارة الأصلية احذف ملفاتها من `mods\carloader` (ملفات `zft` وملف `ctex`)، وعشان
+تشيل المود كله احذف `carloader.dll` والمجلد.
+
+السيارات المحوّلة بهالنسخة تحتاج `carloader.dll` اللي معها (النسخة القديمة منه ما تعطي اللعبة الصور).
 
 ### التحديثات
 
@@ -67,10 +92,11 @@
 ### الحدود
 
 - يستبدل **شكل** السيارة بس: القيادة والصوت والعجلات تبقى حقت سيارة اللعبة، وجسم التصادم يبقى حقها (فاختر سيارة قريبة من حجم موترك).
-- الألوان من سيارة اللعبة: الصبغ يتلون من الكراج، وصور (textures) الموتر الأصلية ما تنتقل.
+- صور الموتر تنتقل من **سيارات GTA V** بس (ملفات glb و gltf و obj تطلع بألوان سيارة اللعبة). الصبغ يبقى صبغ اللعبة عشان يتلون من الكراج، فتلبيسات (liveries) GTA V ما تنتقل. والزجاج والأنوار بخامات سيارة اللعبة.
+- صور كل سيارة محوّلة تاخذ مكان صورة تلبيسة وحدة من تلبيسات اللعبة (فيه 24 مكان)، فالتلبيسة ذيك تطلع بصور موترك لو انلبست.
 - قائمة السيارات فيها 129 سيارة (سيدان، كوبيه، دفع رباعي، بيك أب، فانات وغيرها)، والدراجات مو منها.
 - نسخة اللعبة 1.0.2.1 بس. مجرّب في اللعبة مع VODKA، واللانشرات الثانية من نفس العائلة تحمّله بنفس الطريقة.
-- كل ملفات البرنامج وملفات الشغل في مجلد `data` جنب البرنامج.
+- كل ملفات البرنامج وملفات الشغل في مجلد `data` جنب البرنامج (ومجلد `Czft-backup` جنب ملفات اللعبة إذا ركّبت داخلها).
 
 ### شكر
 
@@ -101,9 +127,9 @@ file on the window, pick the car, press convert. **No Blender, no Python, nothin
 
 - **glb / gltf / obj**: what Blender or any 3D program exports (File > Export). Export `blend` and `fbx` files to glb
   first.
-- **GTA V cars**: a `yft` file (best the `name_hi.yft`), with its `ytd` beside it when there is one (it helps tell paint from trim);
-  or the `dlc.rpf` of a whole add-on mod, when it is an open (not encrypted) archive. GTA V wheels are left out by
-  themselves, and doors, bonnet and boot keep opening.
+- **GTA V cars**: a `yft` file (best the `name_hi.yft`) **with its `ytd` beside it** (and `name+hi.ytd` when there is one): the
+  **car's pictures** come from it (interior, dashboard, trim, badges and lettering); or the `dlc.rpf` of a whole add-on mod,
+  when it is an open (not encrypted) archive. GTA V wheels are left out by themselves, and doors, bonnet and boot keep opening.
 
 ### Install
 
@@ -125,24 +151,53 @@ If Windows shows "Windows protected your PC", click **More info**, then **Run an
      collision is what stays; a dashed box shows it when it does not match), whether its wheels fit the model's
      arches, whether the driver ends up in the seat, which panels stay shut (red in the picture), and whether detail
      is lost.
-3. **Press convert** (seconds). Out come the car's files (`<car>_hi.zft` and its siblings). With "put it in the game"
-   on, they go into `mods\carloader`, along with `carloader.dll`. Start the game and spawn that car (with Menyoo, for example).
+3. **Press convert** (seconds). Out come the car's files (`<car>_hi.zft` and its siblings, and its pictures in `<car>.ctex`
+   when the model is a GTA V car). With "put it in the game" on, they go into `mods\carloader`, along with `carloader.dll`.
+   Start the game and spawn that car (with Menyoo, for example).
 
 What it does by itself: finds the model's wheels and leaves them out (the game puts its own on); works out the units
 and turns the model when it lies along the other axis; keeps the model at its **real size** and moves the game car's
 wheels to where the model has its own (wheelbase and track), so they sit in the arches even when the game car is
 longer or shorter; sorts the pieces into the game car's parts (paint, which the
-garage can recolour; trim; glass; lights; seats; interior), with doors, bonnet and boot that open; reduces the
-model until it fits the game's limits, and makes a lighter copy of it for far distances.
+garage can recolour; trim; glass; lights; seats; interior), with doors, bonnet and boot that open; **carries a GTA V
+car's pictures over** (interior, dashboard, gauges, outside trim, and the badges and lettering on the body, at their
+own look and in high detail); gives **every vertex** its own place in the game car's crash cage, so a crash dents the
+body the way the game's own cars dent, with no piece pulled out of shape and no spikes; moves the **hinges of the
+doors, bonnet and boot** to where they are on your car, so a door opens about its own edge and not about the game
+car's hinge; reduces the model until it fits the game's limits (spreading the detail
+over more of the game car's parts, so more of it stays), and makes a lighter copy of it for far distances.
 
 If it does not come out right: name the tyre pieces with `tire` or `wheel` before exporting; give the paint material a name
 with `paint` or `body`. On an error, the details are in `data\last-run.log`.
 
+### Installing inside the game's files (optional)
+
+The usual way puts the car's files in `mods\carloader` and leaves the game's files alone. A second way, the switch
+"inside the game's own files", writes the car's files **inside `levels.rpf` itself**, in the place of the game car's
+own files, the way car packs that rewrite the game's files do.
+
+- **Before any change** Czft keeps what will change of the game's file (the archive's table and the file's length) in
+  a `Czft-backup` folder beside the game files. Do not delete that folder while cars are inside the file.
+- **Undo**: settings (the gear), then "put the game's own file back". The file is again exactly what it was, byte for
+  byte, and the cars inside it are the game's own again.
+- The game's file grows by 150 to 700 MB for each class of cars you install into, once per class (the class's archive
+  is copied to the end of the file with room for more cars).
+- The game must be closed while installing and while undoing.
+- `carloader.dll` is still needed in `mods`: the game checks a signature over the archive's table and refuses a changed
+  one, and the mod turns that check off while the file `mods\carloader\archives.txt` is there. The car's pictures
+  (`ctex`) come through it as usual.
+- The car looks and crashes **exactly as with the usual way** (the same files): only where they are kept changes.
+- If the game is updated, or `levels.rpf` is changed by another program after installing, Czft leaves it alone and
+  says so.
+
 ### carloader.dll
 
 A small mod for the runner's `mods` folder (any runner). Any file in `mods\carloader` is read by the game in place of its own file of the
-same name (`meritlx_hi.zft` for the model `meritlx_hi`). Log: `logs\carloader.log`. Delete a file from
-`mods\carloader` to get the game's car back; delete `carloader.dll` and the folder to remove the mod.
+same name (`meritlx_hi.zft` for the model `meritlx_hi`); the `ctex` files there hold the converted cars' pictures, which it
+hands to the game. Log: `logs\carloader.log`. Delete a car's files from `mods\carloader` (its `zft` files and its `ctex`)
+to get the game's car back; delete `carloader.dll` and the folder to remove the mod.
+
+Cars converted with this version need the `carloader.dll` that comes with it (an older one does not hand the pictures to the game).
 
 ### Updates
 
@@ -154,10 +209,15 @@ start again. Your settings and files in `data` are kept.
 
 - Only the **look** of the car changes: handling, sound and wheels stay the game car's, and so does its collision
   body (so pick a car near your model's size).
-- Colours come from the game car: the paint takes the garage's colours; the model's own textures are not carried over.
+- The model's pictures are carried over from **GTA V cars** only (glb, gltf and obj files come out in the game car's
+  colours). The paint stays the game's paint so the garage can recolour it, so GTA V liveries are not carried; glass and
+  lights use the game car's materials.
+- Each converted car's pictures take the place of one livery picture of the game's (there are 24 places), so that
+  livery shows your car's pictures when it is worn.
 - 129 cars to choose from (sedans, coupes, SUVs, pickups, vans and more); no bikes.
 - Game build 1.0.2.1 only. Tested in the game with VODKA; the other runners of the family load it the same way.
-- Everything Czft writes stays in the `data` folder beside it.
+- Everything Czft writes stays in the `data` folder beside it (and a `Czft-backup` folder beside the game files when
+  you install inside them).
 
 ### Thanks
 

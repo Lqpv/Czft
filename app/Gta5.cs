@@ -128,10 +128,12 @@ namespace Czft
                 if (File.Exists(hi)) path = hi;
             }
             else stem = stem.Substring(0, stem.Length - 3);
-            byte[] ytd = null;
-            string tex = Path.Combine(dir, stem + ".ytd");
+            // its pictures: car.ytd beside it, and car+hi.ytd (the same pictures, finer) when that is there too
+            byte[] ytd = null, fine = null;
+            string tex = Path.Combine(dir, stem + ".ytd"), texFine = Path.Combine(dir, stem + "+hi.ytd");
             if (File.Exists(tex)) ytd = File.ReadAllBytes(tex);
-            return Read(Rsc.Open(File.ReadAllBytes(path)), ytd != null && Rsc.Is(ytd) ? Rsc.Open(ytd) : null);
+            if (File.Exists(texFine)) fine = File.ReadAllBytes(texFine);
+            return Read(Rsc.Open(File.ReadAllBytes(path)), ytd != null && Rsc.Is(ytd) ? Rsc.Open(ytd) : null, fine != null && Rsc.Is(fine) ? Rsc.Open(fine) : null);
         }
 
         // ---- RPF7 (open archives only) ---------------------------------------------------------------------------
@@ -244,16 +246,18 @@ namespace Czft
                 var hi = models.FirstOrDefault(e => Path.GetFileNameWithoutExtension(e.Path).ToLowerInvariant() == car + "_hi");
                 if (hi != null) pick = hi;
                 var tex = all.FirstOrDefault(e => e.Resource && Path.GetFileName(e.Path).ToLowerInvariant() == car + ".ytd");
+                var texFine = all.FirstOrDefault(e => e.Resource && Path.GetFileName(e.Path).ToLowerInvariant() == car + "+hi.ytd");
                 byte[] raw = Take(f, pick);
-                Rsc ytd = null;
+                Rsc ytd = null, fine = null;
                 if (tex != null) { try { byte[] t = Take(f, tex); ytd = Rsc.Open(t, tex.Sys, tex.Gfx); } catch (Failure) { } }
-                return Read(Rsc.Open(raw, pick.Sys, pick.Gfx), ytd);
+                if (texFine != null) { try { byte[] t = Take(f, texFine); fine = Rsc.Open(t, texFine.Sys, texFine.Gfx); } catch (Failure) { } }
+                return Read(Rsc.Open(raw, pick.Sys, pick.Gfx), ytd, fine);
             }
         }
 
         // ---- textures: a plain colour each ---------------------------------------------------------------------------
         // name -> r, g, b (0..1), alpha share of see-through texels
-        public static Dictionary<string, double[]> Colours(Rsc r, int dict)
+        public static Dictionary<string, double[]> Colours(Rsc r, int dict, Dictionary<string, Func<Pic>> pictures = null)
         {
             var res = new Dictionary<string, double[]>(StringComparer.OrdinalIgnoreCase);
             if (r == null || dict < 0 || !r.Ok(dict, 0x40)) return res;
@@ -270,6 +274,11 @@ namespace Czft
                 if (name == "" || data < 0 || w == 0 || h == 0) continue;
                 double[] c = Colour(r, data, w, h, fmt);
                 if (c != null) res[name] = c;
+                if (c != null && pictures != null)
+                {
+                    int pw = w, ph = h, pd = data; uint pf = fmt; Rsc pr = r;
+                    pictures[name] = () => Picture(pr, pd, pw, ph, pf);
+                }
             }
             return res;
         }
@@ -316,10 +325,71 @@ namespace Czft
             return null;
         }
 
+        // A texture's largest size as pixels (DXT1, DXT3, DXT5 and the plain 32-bit forms), or null.
+        public static Pic Picture(Rsc r, int data, int w, int h, uint fmt)
+        {
+            if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return null;
+            var p = new Pic(w, h);
+            if (fmt == 21 || fmt == 22 || fmt == 32)
+            {
+                if (!r.Ok(data, w * h * 4)) return null;
+                for (int i = 0; i < w * h; i++)
+                {
+                    int o = data + i * 4;
+                    if (fmt == 32) { p.D[i * 4] = r.D[o]; p.D[i * 4 + 2] = r.D[o + 2]; } else { p.D[i * 4] = r.D[o + 2]; p.D[i * 4 + 2] = r.D[o]; }
+                    p.D[i * 4 + 1] = r.D[o + 1];
+                    p.D[i * 4 + 3] = fmt == 22 ? (byte)255 : r.D[o + 3];
+                }
+                return p;
+            }
+            if (fmt != 0x31545844 && fmt != 0x33545844 && fmt != 0x35545844) return null;
+            int size = fmt == 0x31545844 ? 8 : 16, bw = (w + 3) / 4, bh = (h + 3) / 4;
+            if (!r.Ok(data, bw * bh * size)) return null;
+            var col = new int[16]; var al = new int[8];
+            for (int by = 0; by < bh; by++)
+                for (int bx = 0; bx < bw; bx++)
+                {
+                    int o = data + (by * bw + bx) * size, c = o + size - 8;
+                    int c0 = r.U16(c), c1 = r.U16(c + 2);
+                    uint bits = r.U32(c + 4);
+                    for (int k = 0; k < 2; k++)
+                    {
+                        int v = k == 0 ? c0 : c1, rr = v >> 11, gg = v >> 5 & 63, bb = v & 31;
+                        col[k * 4] = rr << 3 | rr >> 2; col[k * 4 + 1] = gg << 2 | gg >> 4; col[k * 4 + 2] = bb << 3 | bb >> 2; col[k * 4 + 3] = 255;
+                    }
+                    bool four = size == 16 || c0 > c1;
+                    for (int ch = 0; ch < 3; ch++)
+                    {
+                        col[8 + ch] = four ? (2 * col[ch] + col[4 + ch]) / 3 : (col[ch] + col[4 + ch]) / 2;
+                        col[12 + ch] = four ? (col[ch] + 2 * col[4 + ch]) / 3 : 0;
+                    }
+                    col[11] = 255; col[15] = four ? 255 : 0;
+                    ulong abits = 0;
+                    if (fmt == 0x35545844)
+                    {
+                        al[0] = r.D[o]; al[1] = r.D[o + 1];
+                        for (int k = 2; k < 8; k++)
+                            al[k] = al[0] > al[1] ? ((8 - k) * al[0] + (k - 1) * al[1]) / 7 : k < 6 ? ((6 - k) * al[0] + (k - 1) * al[1]) / 5 : k == 6 ? 0 : 255;
+                        for (int k = 0; k < 6; k++) abits |= (ulong)r.D[o + 2 + k] << (8 * k);
+                    }
+                    for (int k = 0; k < 16; k++)
+                    {
+                        int x = bx * 4 + k % 4, y = by * 4 + k / 4;
+                        if (x >= w || y >= h) continue;
+                        int pick = (int)(bits >> (2 * k)) & 3, d = (y * w + x) * 4;
+                        p.D[d] = (byte)col[pick * 4]; p.D[d + 1] = (byte)col[pick * 4 + 1]; p.D[d + 2] = (byte)col[pick * 4 + 2];
+                        if (fmt == 0x31545844) p.D[d + 3] = (byte)col[pick * 4 + 3];
+                        else if (fmt == 0x33545844) p.D[d + 3] = (byte)(((r.D[o + k / 2] >> (k % 2 * 4)) & 15) * 17);
+                        else p.D[d + 3] = (byte)al[(int)(abits >> (3 * k)) & 7];
+                    }
+                }
+            return p;
+        }
+
         // ---- the model -----------------------------------------------------------------------------------------------
         static readonly int[] CompSize = { 0, 4, 4, 8, 0, 8, 12, 16, 4, 4, 4, 0, 0, 0, 0, 0 };
 
-        public static CarModel Read(Rsc r, Rsc ytd)
+        public static CarModel Read(Rsc r, Rsc ytd, Rsc fine = null)
         {
             int dr = 0;
             if (r.Version != 165)                                   // a fragment: its drawable
@@ -357,11 +427,13 @@ namespace Czft
             // shaders: kind and first texture
             var shaders = new List<string[]>();
             int sg = r.Ptr(dr + 0x10);
-            var colours = ytd != null ? Colours(ytd, 0) : new Dictionary<string, double[]>(StringComparer.OrdinalIgnoreCase);
+            var pictures = new Dictionary<string, Func<Pic>>(StringComparer.OrdinalIgnoreCase);
+            var colours = ytd != null ? Colours(ytd, 0, pictures) : new Dictionary<string, double[]>(StringComparer.OrdinalIgnoreCase);
+            if (fine != null) foreach (var kv in Colours(fine, 0, pictures)) colours[kv.Key] = kv.Value;       // the finer ones win
             if (sg >= 0 && r.Ok(sg, 0x20))
             {
                 int own = r.Ptr(sg + 8);
-                if (own >= 0) foreach (var kv in Colours(r, own)) colours[kv.Key] = kv.Value;
+                if (own >= 0) foreach (var kv in Colours(r, own, pictures)) colours[kv.Key] = kv.Value;
                 int sp = r.Ptr(sg + 0x10), sn = r.U16(sg + 0x18);
                 for (int i = 0; i < sn && sp >= 0 && r.Ok(sp + i * 8, 8); i++)
                 {
@@ -381,6 +453,7 @@ namespace Czft
                 }
             }
             m.Textures = colours;
+            m.Pictures = pictures;
             int lp = -1;
             for (int lod = 0; lod < 4 && lp < 0; lod++) lp = r.Ptr(dr + 0x50 + lod * 8);
             if (lp < 0) throw new Failure("ملف قراند 5 ما فيه مجسم");
@@ -433,6 +506,8 @@ namespace Czft
                         vbone[v] = bi < names.Count ? bi : -1;
                     }
                     bool nrm = off[3] >= 0 && type[3] == 6;
+                    // the first texture coordinates: two floats, or two halves
+                    bool uvs = off[6] >= 0 && (type[6] == 5 || type[6] == 1 || type[6] == 3 || type[6] == 6 || type[6] == 7);
                     // triangles by the bone of their first vertex
                     var groups = new Dictionary<int, List<int>>();
                     for (int t = 0; t + 2 < ic; t += 3)
@@ -446,7 +521,7 @@ namespace Czft
                     foreach (var kv in groups)
                     {
                         var map = new Dictionary<int, int>();
-                        var P = new List<double>(); var N = new List<double>();
+                        var P = new List<double>(); var N = new List<double>(); var UV = new List<double>();
                         var T = new int[kv.Value.Count];
                         bool local = !skin && kv.Key > 0 && kv.Key < boneRot.Count;                   // a model hung on a bone: its points are the bone's own
                         for (int q = 0; q < T.Length; q++)
@@ -464,12 +539,19 @@ namespace Czft
                                     p[0] += pos[kv.Key][0]; p[1] += pos[kv.Key][1]; p[2] += pos[kv.Key][2];
                                 }
                                 P.AddRange(p); N.AddRange(nn);
+                                if (uvs)
+                                {
+                                    int uo = vo + off[6];
+                                    if (type[6] == 1 || type[6] == 3) { UV.Add(Half(r.U16(uo))); UV.Add(Half(r.U16(uo + 2))); }
+                                    else { UV.Add(r.F32(uo)); UV.Add(r.F32(uo + 4)); }
+                                }
                             }
                             T[q] = at;
                         }
                         string bone = kv.Key >= 0 ? names[kv.Key] : "";
                         var piece = new Piece { Name = bone + "." + sh[0] + "." + sh[1], Material = sh[0], Bone = bone, P = P.ToArray(), N = nrm ? N.ToArray() : null, T = T };
                         piece.Texture = sh[1];
+                        if (uvs) piece.UV = UV.ToArray();
                         // what moves with a door, the bonnet or the boot: the bone itself or one above it
                         for (int up = kv.Key, hops = 0; up >= 0 && up < names.Count && hops < 8; up = parents[up], hops++)
                             if (MovingBone.IsMatch(names[up])) { piece.Rigid = "bone:" + names[up]; break; }
@@ -491,13 +573,21 @@ namespace Czft
                 m.Radius = hi > lo ? (hi - lo) / 2 : 0;
             }
             m.Bones = new Dictionary<string, double[]>();
-            for (int i = 0; i < names.Count; i++) m.Bones[names[i]] = pos[i];
+            for (int i = 0; i < names.Count; i++) m.Bones[names[i]] = (double[])pos[i].Clone();
             var used = new HashSet<string>(m.Pieces.Select(p => p.Bone));
             m.Doors = new[] { "door_dside_f", "door_pside_f", "door_dside_r", "door_pside_r" }.Count(used.Contains);
             return m;
         }
 
         static List<double[]> boneRot;
+
+        // A 16-bit float.
+        static double Half(int h)
+        {
+            int e = h >> 10 & 31, m = h & 1023;
+            double v = e == 0 ? m / 1024.0 * Math.Pow(2, -14) : e == 31 ? 0 : (1 + m / 1024.0) * Math.Pow(2, e - 15);
+            return (h & 0x8000) != 0 ? -v : v;
+        }
         static readonly System.Text.RegularExpressions.Regex MovingBone = new System.Text.RegularExpressions.Regex(@"^(door_[dp]side_[fr]|bonnet|boot)$");
 
         static double[] QRot(double[] q, double[] v)

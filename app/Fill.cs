@@ -1,7 +1,10 @@
 // Fill.cs: puts the new model's pieces into the game car's parts and writes the car file.
-// What a new vertex gets: its position and normal from the model; the rest (bone, colours, texture coordinates,
-// tangent's sign, slot 33) from the nearest vertex of the game car's same part, so doors, bonnet and boot stay on
-// their hinges when the new shape is near the old.
+// What a new vertex gets: its position and normal from the model; the rest (colours, texture coordinates, tangent's
+// sign) from the nearest vertex of the game car's same part. Its bone comes from a vertex of the game car: for a
+// door, bonnet or boot piece that panel's bone, for the rest of the body the bone of one that stands still and
+// lies in the crash cage's group the bodyshell is in. Its place in the crash cage (slot 33) is then its own,
+// worked out in the group of cells its bone uses (Cage.cs). A part drawn with the model's own pictures takes its
+// texture coordinates from the model (Tex.cs).
 // Copyright (c) 2026 Lqpv. See the LICENSE file.
 using System;
 using System.Collections.Generic;
@@ -164,14 +167,27 @@ namespace Czft
             return res;
         }
 
-        // Binds vertex i to one bone alone, in whatever form the part keeps its bones.
-        static void SetBone(Part p, Dictionary<int, byte[]> raw, int i, int bone)
+        // The first bone of each vertex in a bone stream of that form; null for a form not known.
+        static int[] MainBones(int size, byte[] b, int count)
+        {
+            var res = new int[count];
+            if (size == 1) for (int i = 0; i < count; i++) res[i] = b[i];
+            else if (size == 2) for (int i = 0; i < count; i++) res[i] = BitConverter.ToUInt16(b, i * 2);
+            else if (size == 4) for (int i = 0; i < count; i++) res[i] = b[i * 4];
+            else if (size == 8) for (int i = 0; i < count; i++) res[i] = BitConverter.ToUInt16(b, i * 8);
+            else if (size == 16) for (int i = 0; i < count; i++) res[i] = (int)(BitConverter.ToUInt32(b, i * 16) & 0xFFF);
+            else return null;
+            return res;
+        }
+
+        // Binds vertex i to one bone alone, in whatever form the part keeps its bones. False: the form cannot name it.
+        static bool SetBone(Part p, Dictionary<int, byte[]> raw, int i, int bone)
         {
             int size = p.Slots[20].Size;
             byte[] b = raw[20];
-            if (size == 1) { if (bone > 255) return; b[i] = (byte)bone; }
+            if (size == 1) { if (bone > 255) return false; b[i] = (byte)bone; }
             else if (size == 2) Zft.Put16(b, i * 2, bone);
-            else if (size == 4) { if (bone > 255) return; b[i * 4] = (byte)bone; b[i * 4 + 1] = 0; b[i * 4 + 2] = 0; b[i * 4 + 3] = 0; }
+            else if (size == 4) { if (bone > 255) return false; b[i * 4] = (byte)bone; b[i * 4 + 1] = 0; b[i * 4 + 2] = 0; b[i * 4 + 3] = 0; }
             else if (size == 8) { Zft.Put16(b, i * 8, bone); Zft.Put16(b, i * 8 + 2, 0); Zft.Put16(b, i * 8 + 4, 0); Zft.Put16(b, i * 8 + 6, 0); }
             else if (size == 16)
             {
@@ -185,11 +201,25 @@ namespace Czft
             }
             foreach (int s in new[] { 17, 21 })
                 if (p.Slots.ContainsKey(s)) Array.Clear(raw[s], i * p.Slots[s].Size, p.Slots[s].Size);
+            return true;
         }
 
         class Kind
         {
             public Grid Grid; public List<int> Bone = new List<int>(); public List<double> Pts = new List<double>();
+        }
+
+        // Vertices of the game car to take a bone and a place in the dent grid from.
+        class Anchors
+        {
+            public List<int> Bone = new List<int>(); public List<double> Pts = new List<double>(); public List<ulong> Cell = new List<ulong>();
+            Grid grid;
+            public Grid Grid { get { if (grid == null && Bone.Count > 0) grid = new Grid(Pts.ToArray()); return grid; } }
+            public void Add(double[] pts, int k, int bone, ulong cell)
+            {
+                Pts.Add(pts[k * 3]); Pts.Add(pts[k * 3 + 1]); Pts.Add(pts[k * 3 + 2]);
+                Bone.Add(bone); Cell.Add(cell);
+            }
         }
 
         class Ctx
@@ -198,6 +228,20 @@ namespace Czft
             public Action<string> Log;
             public Dictionary<int, int> Uses = new Dictionary<int, int>();          // bone -> the game car's vertices on it
             public List<Bone> Bones;
+            // The dent grid (slot 33: a cell's number, then the vertex's place in the cell): the cells the bodyshell
+            // is in (null when the car has no such grid), the whole car's still vertices in those cells, and the
+            // car's vertices bone by bone. A bumper, a wing or a skirt has cells of its own and can hang or fall
+            // off; a triangle with one corner on such a bone and another on the body is pulled into a long spike
+            // when it does, so nothing but a panel of its own may hang there.
+            public HashSet<int> BodyCells;
+            public Anchors Body = new Anchors();
+            public Dictionary<int, Anchors> OfBone = new Dictionary<int, Anchors>();
+            // The crash cage (null when the car has none), the cells of each of its groups, and for every bone the
+            // group its vertices of the game car sit in. What was written: vertices in the cage, vertices riding.
+            public Cage Cage; public List<int>[] CageCells; public Dictionary<int, int> GroupOf = new Dictionary<int, int>();
+            public int InCage, Outside, Riding;
+            // What hangs on each bone, for moving the hinges (Hinge.cs); null when nobody asks.
+            public Panels Panels;
             // The bone that carries the game car's own panel of that name: the bone itself when vertices of the car
             // hang on it, else the one below it with the most (bonnet_mesh under bonnet). The game gives no place to
             // a bone nothing of the car hangs on, and a piece bound to one is not drawn.
@@ -288,10 +332,16 @@ namespace Czft
                         foreach (int b in order) if (bone < 0 || votes[b] > votes[bone]) bone = b;
                     }
                     if (ctx.Log != null) ctx.Log("   " + q.Name + " -> " + ctx.Names[bone]);
-                    for (int i = 0; i < q.Verts; i++) forced[start[k] + i] = bone;
+                    for (int i = 0; i < q.Verts; i++)
+                    {
+                        int v = start[k] + i;
+                        forced[v] = bone;
+                        if (ctx.Panels != null) Panels.Add(ctx.Panels.Model, bone, pts[v * 3], pts[v * 3 + 1], pts[v * 3 + 2]);
+                    }
                 }
                 int[] bonesNow = p.BonesAny();
-                if (bonesNow != null && grid != null)
+                if (ctx.BodyCells != null && skin.Contains(20)) { }        // bones and grid places are set together below
+                else if (bonesNow != null && grid != null)
                 {
                     var allowed = new List<int>();
                     for (int k = 0; k < p.Count; k++) if (!ctx.IsMoving(bonesNow[k])) allowed.Add(k);
@@ -327,6 +377,74 @@ namespace Czft
                 raw[kv.Key] = b;
             }
             if (skin.Contains(20)) foreach (var kv in forced) SetBone(p, raw, kv.Key, kv.Value);
+            if (ctx != null && ctx.BodyCells != null && skin.Contains(20))
+            {
+                bool cells = p.Slots.ContainsKey(33) && p.Slots[33].Size == 8;
+                int[] bonesNow = p.BonesAny();
+                // this part's own vertices that stand still in the bodyshell's cells (any that stand still, when the
+                // part has no dent grid); a part with none takes the whole car's
+                var inBody = new List<int>(); var still = new List<int>();
+                if (bonesNow != null)
+                    for (int k = 0; k < p.Count; k++)
+                    {
+                        if (ctx.IsMoving(bonesNow[k])) continue;
+                        still.Add(k);
+                        if (cells && ctx.BodyCells.Contains(BitConverter.ToUInt16(p.Raw[33], k * 8))) inBody.Add(k);
+                    }
+                List<int> own = cells ? inBody : still;
+                Grid ogrid = null;
+                if (own.Count > 0)
+                {
+                    var op = new double[own.Count * 3];
+                    for (int k = 0; k < own.Count; k++) { op[k * 3] = stock[own[k] * 3]; op[k * 3 + 1] = stock[own[k] * 3 + 1]; op[k * 3 + 2] = stock[own[k] * 3 + 2]; }
+                    ogrid = new Grid(op);
+                }
+                for (int i = 0; i < total; i++)
+                {
+                    double x = pts[i * 3], y = pts[i * 3 + 1], z = pts[i * 3 + 2];
+                    int bone;
+                    if (forced.TryGetValue(i, out bone))
+                    {
+                        Anchors on;
+                        if (cells && ctx.OfBone.TryGetValue(bone, out on) && on.Grid != null) Zft.Put64(raw[33], i * 8, on.Cell[on.Grid.Nearest(x, y, z)]);
+                    }
+                    else if (ogrid != null)
+                    {
+                        int src = own[ogrid.Nearest(x, y, z)];
+                        if (src == near[i]) continue;
+                        foreach (int s in skin) Buffer.BlockCopy(p.Raw[s], src * p.Slots[s].Size, raw[s], i * p.Slots[s].Size, p.Slots[s].Size);
+                        if (cells) Buffer.BlockCopy(p.Raw[33], src * 8, raw[33], i * 8, 8);
+                    }
+                    else if (ctx.Body.Grid != null)
+                    {
+                        int src = ctx.Body.Grid.Nearest(x, y, z);
+                        if (SetBone(p, raw, i, ctx.Body.Bone[src]) && cells) Zft.Put64(raw[33], i * 8, ctx.Body.Cell[src]);
+                    }
+                }
+            }
+            // Every vertex's own place in the crash cage, in the group of cells its bone uses: the point it is at, or
+            // the nearest point of those cells where the model reaches outside them. A vertex of a bone the cage
+            // does not hold (a steering wheel, a wiper) rides that bone.
+            if (ctx != null && ctx.Cage != null && skin.Contains(20) && p.Slots.ContainsKey(33) && p.Slots[33].Size == 8)
+            {
+                int[] bone = MainBones(p.Slots[20].Size, raw[20], total);
+                var uvw = new double[3];
+                for (int i = 0; bone != null && i < total; i++)
+                {
+                    int g, cell = -1; double off = 0;
+                    if (ctx.GroupOf.TryGetValue(bone[i], out g)) cell = ctx.Cage.Best(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2], ctx.CageCells[g], uvw, out off);
+                    if (cell >= 0)
+                    {
+                        Zft.Put64(raw[33], i * 8, Cage.InCell(cell, uvw));
+                        if (off <= Cage.Near) ctx.InCage++; else ctx.Outside++;
+                    }
+                    else
+                    {
+                        Zft.Put64(raw[33], i * 8, Cage.OnBone(bone[i], pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2]));
+                        ctx.Riding++;
+                    }
+                }
+            }
             // position
             Slot ps = p.Slots[0];
             if (ps.Size == 8 && ps.Fmt == 0x10)
@@ -356,19 +474,22 @@ namespace Czft
         // The car file: the game car's own, with the parts the pieces name replaced, the parts in keep left as
         // they are, and the others emptied. Returns the bytes of a loose resource's body and the new location record.
         public static byte[] Build(byte[] d, int virt, ref byte[] rsc, List<Piece> pieces, HashSet<string> keep, List<FlatSpec> flat,
-                                   Action<string> log, out double[] boxLo, out double[] boxHi, out int used)
+                                   Action<string> log, out double[] boxLo, out double[] boxHi, out int used, Texturing tex = null, Cage cage = null,
+                                   Panels panels = null)
         {
             var r = new Res(d, virt);
             int dr = Zft.Drawable(r);
             var names = Zft.Bones(r, dr).Select(b => b.Name).ToList();
             var geoms = Zft.AllGeometries(r, dr);
             var stock = geoms.Select(g => new KeyValuePair<Geometry, Part>(g, Part.Read(r, g))).ToList();
-            var ctx = new Ctx { Names = names, Log = log, Bones = Zft.Bones(r, dr) };
+            var ctx = new Ctx { Names = names, Log = log, Bones = Zft.Bones(r, dr), Panels = panels };
             foreach (var gp in stock)
             {
                 int[] bb = gp.Value.BonesAny();
                 if (bb == null) continue;
                 foreach (int b in bb) { int n; ctx.Uses.TryGetValue(b, out n); ctx.Uses[b] = n + 1; }
+                if (panels != null && gp.Key.Lod == 0)
+                    for (int k = 0; k < gp.Value.Count; k++) Panels.Add(panels.Stock, bb[k], gp.Value.Points[k * 3], gp.Value.Points[k * 3 + 1], gp.Value.Points[k * 3 + 2]);
             }
             var kinds = new[] { new[] { "door", @"^door_[dp]side_[fr]$" }, new[] { "boot", @"^boot(_?mesh)?$" }, new[] { "bonnet", @"^bonnet(_?mesh)?$" } };
             foreach (var kr in kinds)
@@ -402,6 +523,67 @@ namespace Czft
                 ctx.Moving[i] = moving.IsMatch(names[i]) || (ownBonnet && bonnet.IsMatch(names[i]))
                     || (axleRoots != null && (Zft.UnderAny(ctx.Bones, i, axleRoots[0]) || Zft.UnderAny(ctx.Bones, i, axleRoots[1])));
             ctx.Still = Math.Max(0, names.IndexOf("bodyshell"));
+            // the dent grid: the bodyshell's cells, and the vertices to take a place in it from
+            if (names.IndexOf("bodyshell") >= 0)
+            {
+                var bodyCells = new HashSet<int>();
+                foreach (var gp in stock)
+                {
+                    Part sp = gp.Value;
+                    int[] bb = sp.BonesAny();
+                    if (bb == null || !sp.Slots.ContainsKey(33) || sp.Slots[33].Size != 8) continue;
+                    for (int k = 0; k < sp.Count; k++) if (bb[k] == ctx.Still) bodyCells.Add(BitConverter.ToUInt16(sp.Raw[33], k * 8));
+                }
+                if (bodyCells.Count > 0)
+                {
+                    ctx.BodyCells = bodyCells;
+                    foreach (var gp in stock)
+                    {
+                        Part sp = gp.Value;
+                        int[] bb = sp.BonesAny();
+                        if (bb == null || !sp.Slots.ContainsKey(33) || sp.Slots[33].Size != 8) continue;
+                        for (int k = 0; k < sp.Count; k++)
+                        {
+                            ulong cell = BitConverter.ToUInt64(sp.Raw[33], k * 8);
+                            Anchors on;
+                            if (!ctx.OfBone.TryGetValue(bb[k], out on)) ctx.OfBone[bb[k]] = on = new Anchors();
+                            on.Add(sp.Points, k, bb[k], cell);
+                            if (!ctx.IsMoving(bb[k]) && bodyCells.Contains((int)(cell & 0xFFFF))) ctx.Body.Add(sp.Points, k, bb[k], cell);
+                        }
+                    }
+                    if (log != null) log(string.Format(" dent grid: {0} cells of the bodyshell, {1} vertices to hold on to", bodyCells.Count, ctx.Body.Bone.Count));
+                }
+            }
+            // the crash cage: the group of cells each bone's own vertices sit in (the one most of them name)
+            if (cage != null)
+            {
+                var votes = new Dictionary<int, Dictionary<int, int>>();
+                foreach (var gp in stock)
+                {
+                    Part sp = gp.Value;
+                    int[] bb = sp.BonesAny();
+                    if (bb == null || !sp.Slots.ContainsKey(33) || sp.Slots[33].Size != 8) continue;
+                    for (int k = 0; k < sp.Count; k++)
+                    {
+                        int c = BitConverter.ToUInt16(sp.Raw[33], k * 8);
+                        if (c >= cage.Count) continue;
+                        Dictionary<int, int> v;
+                        if (!votes.TryGetValue(bb[k], out v)) votes[bb[k]] = v = new Dictionary<int, int>();
+                        int n; v.TryGetValue(cage.Group[c], out n); v[cage.Group[c]] = n + 1;
+                    }
+                }
+                foreach (var kv in votes) ctx.GroupOf[kv.Key] = kv.Value.OrderByDescending(e => e.Value).ThenBy(e => e.Key).First().Key;
+                ctx.Cage = cage; ctx.CageCells = cage.Cells();
+                if (log != null) log(string.Format(" crash cage: {0} cells in {1} groups; {2} bones of this file sit in one", cage.Count, cage.Groups, ctx.GroupOf.Count));
+            }
+            // the model's own pictures: the material that draws a plain picture
+            int sheetMat = -1;
+            if (tex != null)
+            {
+                int sgAt = r.Ptr(dr + 0x10), n = sgAt < 0 ? 0 : r.U16(sgAt + 0x18);
+                for (int i = 0; i < n && sheetMat < 0; i++) if (Zft.ShaderHash(r, dr, i) == Texturing.Plain) sheetMat = i;
+                if (sheetMat < 0 && log != null) log(" no plain picture material in this file: the parts keep the game's own look");
+            }
             // flat texture places: every vertex of those parts takes the texture coordinates of one stock vertex (the
             // one of part From nearest a point): one plain spot of the texture
             var flatOf = new Dictionary<string, Dictionary<int, byte[]>>();
@@ -432,9 +614,30 @@ namespace Czft
             foreach (var q in pieces)
             {
                 if (q.Part == null || q.T.Length == 0) continue;
+                // a logo is its picture: without the sheet, or in a part that cannot hold its place on it, it is left out
+                if (q.Role == "decal" && (tex == null || q.Image < 0 || !stock.Any(gp => gp.Key.Key == q.Part && Texturing.Holds(gp.Value)))) continue;
                 if (!byPart.ContainsKey(q.Part)) byPart[q.Part] = new List<Piece>();
                 byPart[q.Part].Add(q);
             }
+            var drawn = new HashSet<int>();              // the materials that draw with the sheet in this file
+            // A part can draw with one material only. Where pieces with pictures share a part with pieces without
+            // (a game car with no trim part of its own puts trim in the paint's), those with pictures move to a part
+            // of the same level that nothing else uses.
+            if (sheetMat >= 0)
+                foreach (string key in byPart.Keys.ToList())
+                {
+                    List<Piece> all = byPart[key];
+                    if (all.All(q => q.Image >= 0) || !all.Any(q => q.Image >= 0)) continue;
+                    Geometry from = stock.First(gp => gp.Key.Key == key).Key;
+                    var spare = stock.Where(gp => gp.Key.Lod == from.Lod && !byPart.ContainsKey(gp.Key.Key) && !keep.Contains(gp.Key.Key) && Texturing.Holds(gp.Value)
+                                                  && gp.Value.Slots.ContainsKey(20) && Texturing.Generic(Zft.ShaderHash(r, dr, gp.Key.Shader)))
+                                     .OrderByDescending(gp => gp.Key.Model == from.Model).ThenByDescending(gp => gp.Value.Count).Select(gp => gp.Key.Key).FirstOrDefault();
+                    if (spare == null) { if (log != null) log(" part " + key + " holds pieces with and without pictures and no part is free: they keep the game's look"); continue; }
+                    byPart[spare] = all.Where(q => q.Image >= 0).ToList();
+                    byPart[key] = all.Where(q => q.Image < 0).ToList();
+                    foreach (var q in byPart[spare]) q.Part = spare;
+                    if (log != null) log(" pieces with pictures move from part " + key + " to part " + spare);
+                }
             used = 0;
             foreach (var gp in stock)
             {
@@ -443,8 +646,31 @@ namespace Czft
                 if (byPart.TryGetValue(key, out mine))
                 {
                     if (log != null) log(" part " + key);
+                    // drawn with the model's own pictures: every piece in it has one
+                    bool logos = tex != null && mine.All(q => q.Role == "decal");
+                    bool own = logos || (sheetMat >= 0 && Texturing.Holds(p) && mine.All(q => q.Image >= 0 && q.Role != "decal"));
+                    if (own) foreach (var q in mine) tex.Sheet.Apply(q);
                     Fill(p, mine, ctx);
                     used++;
+                    if (own)
+                    {
+                        int size = p.Slots[28].Size, at = 0;
+                        var uv = new byte[p.Count * size];
+                        foreach (var q in mine)
+                            for (int i = 0; i < q.Verts; i++, at++)
+                            {
+                                // two floats, or two 16-bit numbers with 8192 for one
+                                if (size == 8) { Zft.PutF(uv, at * 8, q.UV[i * 2]); Zft.PutF(uv, at * 8 + 4, q.UV[i * 2 + 1]); }
+                                else { Zft.Put16(uv, at * 4, (int)Math.Round(q.UV[i * 2] * 8192) & 0xFFFF); Zft.Put16(uv, at * 4 + 2, (int)Math.Round(q.UV[i * 2 + 1] * 8192) & 0xFFFF); }
+                            }
+                        p.Raw[28] = uv;
+                        // the logos keep their part's see-through material; the rest take the plain picture one
+                        if (!logos) Zft.Put16(d, r.Ptr(gp.Key.ModelAt + 0x20) + gp.Key.Index * 2, sheetMat);
+                        drawn.Add(logos ? gp.Key.Shader : sheetMat);
+                        tex.Parts++;
+                        if (log != null) log(logos ? "   the model's logos, drawn with its pictures" : "   drawn with the model's pictures");
+                        continue;
+                    }
                     Dictionary<int, byte[]> fl;
                     if (flatOf.TryGetValue(key, out fl))
                         foreach (var sb in fl)
@@ -456,6 +682,14 @@ namespace Czft
                         }
                 }
                 else if (!keep.Contains(key)) p.Clear();
+            }
+            if (tex != null && tex.Parts > 0)
+            {
+                // what the game car itself drew with those materials would show the sheet at its own places: emptied
+                var mineNow = new HashSet<string>(byPart.Keys);
+                foreach (var gp in stock)
+                    if (drawn.Contains(gp.Key.Shader) && !mineNow.Contains(gp.Key.Key) && gp.Value.Count > 0) gp.Value.Clear();
+                foreach (int m in drawn) Texturing.Point(d, r, dr, m, tex.Carrier);
             }
             foreach (var gp in stock)                    // an empty part keeps one hidden triangle: the game's lists stay whole
             {
@@ -474,7 +708,44 @@ namespace Czft
                 p.Tris = new[] { 0, 1, 2 };
                 p.Count = 3;
             }
+            if (ctx.Cage != null && log != null) log(string.Format(" crash cage: {0} new vertices in their bone's cells, {1} outside them and bound to the nearest point, {2} ride a bone the cage does not hold", ctx.InCage, ctx.Outside, ctx.Riding));
             return Zft.Rebuild(d, virt, ref rsc, stock, out boxLo, out boxHi);
+        }
+    }
+
+    // The model's own pictures for a build: the sheet, and the game's picture it takes the place of.
+    class Texturing
+    {
+        // The shader that draws one plain picture ("standard_vehicle"), and the names of its picture and of its
+        // surface relief; the game's flat relief.
+        public const uint Plain = 0x412da645, Diffuse = 0xc8e8c282, Bump = 0x1e77bf4c;
+        const ulong FlatBump = 0xad54f974b44dd962;
+        public Sheet Sheet; public ulong Carrier;
+        public int Parts;               // the parts drawn with the sheet in the file just built
+
+        // The shaders of the game's all-purpose materials: their parts' vertices suit the plain picture shader too.
+        public static bool Generic(uint shader) { return shader == 0x4aa38282 || shader == 0x476ac73a || shader == Plain; }
+        // The part has texture coordinates in a form written here.
+        public static bool Holds(Part p) { return p.Slots.ContainsKey(28) && (p.Slots[28].Size == 4 || p.Slots[28].Size == 8); }
+
+        // Points a material's picture at the game's picture `carrier` and its relief at the flat one. A material:
+        // +0x10 its texture records, +0x20 its list (byte +1: how many textures; from +8 pairs of a name and a
+        // place in the records); a record's +0x30 is the texture's entry, whose +8 is the texture's name.
+        public static void Point(byte[] d, Res r, int dr, int material, ulong carrier)
+        {
+            int sg = r.Ptr(dr + 0x10), sp = r.Ptr(sg + 0x10), m = r.Ptr(sp + material * 8);
+            int records = r.Ptr(m + 0x10), list = r.Ptr(m + 0x20);
+            if (records < 0 || list < 0) return;
+            int n = r.U8(list + 1);
+            for (int k = 0; k < n; k++)
+            {
+                uint name = r.U32(list + 8 + k * 8);
+                if (name != Diffuse && name != Bump) continue;
+                int rec = r.Ptr(records + (int)r.U32(list + 12 + k * 8) * 2);
+                int entry = rec < 0 ? -1 : r.Ptr(rec + 0x30);
+                if (entry < 0) continue;
+                Zft.Put64(d, entry + 8, name == Diffuse ? carrier : FlatBump);
+            }
         }
     }
 

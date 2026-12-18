@@ -319,6 +319,16 @@ unsafe fn overwrite(at: usize, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Writes `bytes` over the code at `at`: a change of a few bytes that needs no trampoline.
+///
+/// # Safety
+/// `at..at + bytes.len()` is mapped game code that no thread runs yet, and the caller has checked what
+/// is there.
+pub unsafe fn patch(at: usize, bytes: &[u8]) -> Result<()> {
+    // SAFETY: the caller's promise.
+    unsafe { overwrite(at, bytes) }
+}
+
 /// `opcode rel32` at `at`, reaching `to`.
 fn rel_jump(opcode: u8, at: usize, to: usize) -> Result<[u8; 5]> {
     let disp = i32::try_from(to as i64 - (at as i64 + 5)).map_err(|_| anyhow!("{to:#x} is out of reach of {at:#x}"))?;
