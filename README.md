@@ -68,11 +68,17 @@
   داخله ترجع سيارات اللعبة.
 - ملف اللعبة يكبر من 150 إلى 700 ميقا لكل فئة سيارات تركّب فيها، مرة وحدة للفئة (أرشيف الفئة ينتسخ لآخر الملف ومعه
   مكان فاضي للسيارات الجاية).
+- **تنبيه:** هالطريقة تكتب في ملف اللعبة نفسه، وفيه احتمال يخرب الملف وما تشتغل اللعبة (لانشر ما يدعمها، انقطاع وقت الكتابة، تحديث للعبة). خل عندك نسخة من ملفات اللعبة ترجع لها. الطريقة العادية (`mods\carloader`) ما تلمس ملفات اللعبة.
+- **البرنامج يتأكد من لانشرك أول:** ما يكتب في ملف اللعبة إلا بعد ما `carloader.dll` يشوف اللعبة شغّالة في لانشرك ويكتب `mods\carloader\archives-ok.txt`. أول مرة تفعّل الخيار يحط البرنامج اللودر الجديد ويطلب منك تشغّل اللعبة مرة وحدة. اللانشر اللي يشغّل اللعبة من نسخة معاد بناؤها ما يدعم هالطريقة، والخيار يبقى مقفول فيه.
 - اللعبة لازم تكون مسكّرة وقت التركيب والترجيع.
 - `carloader.dll` يبقى مطلوب في `mods`: اللعبة تتأكد من توقيع فهرس الأرشيف وترفض المعدّل، وهو اللي يوقف هالفحص طول ما
   الملف `mods\carloader\archives.txt` موجود. وصور الموتر (`ctex`) تجي منه مثل الطريقة العادية.
 - شكل الموتر وتضرره **نفس الطريقة العادية بالضبط** (نفس الملفات): اللي يتغيّر مكانها بس.
 - إذا تحدّثت اللعبة أو تغيّر `levels.rpf` من برنامج ثاني بعد التركيب، البرنامج ما يلمسه ويقول لك.
+
+### السيارات المركّبة وحذفها
+
+من الإعدادات (الترس) ← **«السيارات المركّبة»**: قائمة بكل موتر ركّبه البرنامج في لانشرك. اختر وحدة أو أكثر واضغط «احذف المحددة»، أو «احذف الكل»، وترجع سيارة اللعبة الأصلية مكانها. السيارات اللي داخل ملف اللعبة تنحذف كلها مع بعض (بترجيع الملف الأصلي). اللعبة لازم تكون مسكّرة.
 
 ### carloader.dll
 
@@ -182,6 +188,8 @@ own files, the way car packs that rewrite the game's files do.
   byte, and the cars inside it are the game's own again.
 - The game's file grows by 150 to 700 MB for each class of cars you install into, once per class (the class's archive
   is copied to the end of the file with room for more cars).
+- **Warning:** this way writes in the game's own file, and it may leave the file damaged and the game not starting (a runner that does not support it, a write cut short, a game update). Keep a copy of your game files to go back to. The usual way (`mods\carloader`) never touches the game's files.
+- **Czft checks your runner first:** it writes in the game's file only after `carloader.dll` has seen the game running in your runner and written `mods\carloader\archives-ok.txt`. The first time you turn the option on, Czft puts the new loader in place and asks you to start the game once. A runner that runs the game from a rebuilt copy of its code does not support this way, and the option stays off there.
 - The game must be closed while installing and while undoing.
 - `carloader.dll` is still needed in `mods`: the game checks a signature over the archive's table and refuses a changed
   one, and the mod turns that check off while the file `mods\carloader\archives.txt` is there. The car's pictures
@@ -189,6 +197,10 @@ own files, the way car packs that rewrite the game's files do.
 - The car looks and crashes **exactly as with the usual way** (the same files): only where they are kept changes.
 - If the game is updated, or `levels.rpf` is changed by another program after installing, Czft leaves it alone and
   says so.
+
+### Installed cars and removing them
+
+Settings (the gear) → **"Installed cars"**: a list of every car Czft put in your runner. Pick one or more and press "Remove selected", or "Remove all", and the game's own car is back in its place. Cars inside the game's file go all together (by putting the game's own file back). The game must be closed.
 
 ### carloader.dll
 

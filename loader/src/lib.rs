@@ -76,6 +76,14 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 static SWAPPED: AtomicU32 = AtomicU32::new(0);
 /// Cars were put inside the game's archives (`archives.txt` is there).
 static ARCHIVES: AtomicBool = AtomicBool::new(false);
+/// The signature check is where this build has it, in the image that was found.
+static SWITCH: AtomicBool = AtomicBool::new(false);
+/// The game was seen running the found image's own code (the first registration came through the hook).
+static PROVEN: AtomicBool = AtomicBool::new(false);
+/// Written in `mods\carloader` once both hold: Czft writes inside the game's archive only when it is there.
+/// A runner that runs the game from a rebuilt copy of its code never gets it: there the switch would do nothing
+/// and the game would refuse the changed archive.
+const READY: &str = "archives-ok.txt";
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 /// name hash -> (type, path) of the loose files found at the start.
 static FILES: OnceLock<HashMap<u64, Vec<(u8, CString)>>> = OnceLock::new();
@@ -127,9 +135,10 @@ fn start() {
     if archives {
         log("cars inside the game's archives (archives.txt)");
     }
+    // told anew by every start of the game: the runner may have changed
+    let _ = std::fs::remove_file(dir.join(READY));
     if count == 0 && !pictures && !archives {
-        log("nothing to load: no hook");
-        return;
+        log("nothing to load: only looking whether this runner can take a changed archive");
     }
     ARCHIVES.store(archives, Relaxed);
     let _ = FILES.set(files);
@@ -262,21 +271,24 @@ unsafe fn found(base: usize, size: usize) {
         return;
     }
     BASE.store(base as u64, Relaxed);
-    if FILES.get().is_some_and(|f| !f.is_empty()) {
-        // SAFETY: the game's mapped code, its first bytes checked by the hook; no game code has run yet.
-        match unsafe { hook::hook_entry(base + REGISTER, &REGISTER_HEAD, on_register) } {
-            Ok(()) => log(&format!("game found at {base:#x}: loose files take the place of the game's own")),
-            Err(e) => log(&format!("game found at {base:#x}, but the hook failed: {e}")),
-        }
-    } else {
-        log(&format!("game found at {base:#x}"));
+    // SAFETY: inside the mapped image (checked).
+    let (off, on) = unsafe {
+        (bytes_are(base, size, SIGNED + 5, &UNSIGNED) && bytes_are(base, size, SIGNED, &SIGNED_HEAD[..5]), bytes_are(base, size, SIGNED, &SIGNED_HEAD))
+    };
+    SWITCH.store(off || on, Relaxed);
+    // Hooked with or without loose files: the first call through it is the proof that the game runs this
+    // image's code, which is what Czft asks for before it writes inside the game's archive.
+    // SAFETY: the game's mapped code, its first bytes checked by the hook; no game code has run yet.
+    match unsafe { hook::hook_entry(base + REGISTER, &REGISTER_HEAD, on_register) } {
+        Ok(()) => log(&format!("game found at {base:#x}: loose files take the place of the game's own")),
+        Err(e) => log(&format!("game found at {base:#x}, but the hook failed: {e}")),
     }
     if ARCHIVES.load(Relaxed) {
         // SAFETY: inside the mapped image (checked), before any game code runs.
         unsafe {
-            if bytes_are(base, size, SIGNED + 5, &UNSIGNED) && bytes_are(base, size, SIGNED, &SIGNED_HEAD[..5]) {
+            if off {
                 log("the check of the archive tables' signature is already off (another mod)");
-            } else if !bytes_are(base, size, SIGNED, &SIGNED_HEAD) {
+            } else if !on {
                 log("the check of the archive tables' signature is not where it is in this build: left alone, the game may refuse the changed archive");
             } else {
                 match hook::patch(base + SIGNED + 5, &UNSIGNED) {
@@ -371,7 +383,21 @@ unsafe fn scan_modules() {
 unsafe extern "C" fn on_register(regs: *mut Regs) {
     // SAFETY: the trampoline's saved registers, during this call.
     let r = unsafe { &mut *regs };
+    if !PROVEN.swap(true, Relaxed) {
+        if SWITCH.load(Relaxed) {
+            let text = format!("carloader {}: this runner runs the game's own code and the archive signature check is where it is known.\r\nCzft may install inside the game's archive here. Written anew by every start of the game.\r\n", env!("CARGO_PKG_VERSION"));
+            match std::fs::write(root().join("mods").join("carloader").join(READY), text) {
+                Ok(()) => log("this runner can take a changed archive: archives-ok.txt written"),
+                Err(e) => log(&format!("archives-ok.txt was not written: {e}")),
+            }
+        } else {
+            log("the game runs this image, but the signature check is not where it is known: no archives-ok.txt");
+        }
+    }
     let Some(files) = FILES.get() else { return };
+    if files.is_empty() {
+        return;
+    }
     let b = BASE.load(Relaxed);
     let handle = r.rdx as u32;
     // SAFETY: the game's own globals; each is checked before it is used.

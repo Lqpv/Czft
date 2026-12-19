@@ -4,6 +4,7 @@
 //   --engine probe <model file>                    -> work folder, the model's measures, cars ranked
 //   --engine prep  <work folder> <car> [--flip] [--stretch]
 //                                                  -> the model fitted on that car, two preview pictures
+//   --engine runner <runner's folder>               may cars go inside the game's archive on this runner? (Ready)
 //   --engine build <work folder> [--install <runner's folder> [--archive]]
 //                                                  -> <car>_hi.zft (and into the runner's mods\carloader; with
 //                                                     --archive, inside the game's own levels.rpf: Install.cs)
@@ -73,6 +74,7 @@ namespace Czft
                     int i = Array.IndexOf(argv, "--install"), k = Array.IndexOf(argv, "--mods");
                     Build(argv[1], i >= 0 && i + 1 < argv.Length ? argv[i + 1] : null, k >= 0 && k + 1 < argv.Length ? argv[k + 1] : null, argv.Contains("--archive"));
                 }
+                else if (cmd == "runner" && argv.Length > 1) { Ready(argv[1]); Result(new Dictionary<string, object> { { "ready", true } }); }
                 else if (cmd == "restore")
                 {
                     int k = Array.IndexOf(argv, "--mods");
@@ -950,6 +952,35 @@ namespace Czft
         }
 
         // The game's own levels.rpf back, as it was before the first car went inside it.
+        // Writing inside the game's archive is only for a runner whose game was seen taking the loader's switch:
+        // carloader.dll writes mods\carloader\archives-ok.txt at every start of the game when the game runs its
+        // own code and the signature check is where it is known. On a runner that rebuilds the game's code the
+        // switch does nothing, the game refuses the changed archive and does not start. Without the file the
+        // new loader is put in mods (so one start of the game can tell) and nothing else is touched.
+        static void Ready(string runner)
+        {
+            var all = Runners.ModsDirs(runner, "carloader.dll", true);
+            if (all.Count == 0) throw new Failure("ما لقيت لانشر للعبة ولا مجلد mods في: " + runner);
+            string dll = Path.Combine(App, "carloader.dll");
+            if (!File.Exists(dll)) throw new Failure("ما لقيت carloader.dll جنب البرنامج");
+            byte[] own = File.ReadAllBytes(dll);
+            bool same = true;
+            foreach (string mods in all)
+            {
+                string t = Path.Combine(mods, "carloader.dll");
+                if (File.Exists(t) && File.ReadAllBytes(t).SequenceEqual(own)) continue;
+                same = false;
+                Directory.CreateDirectory(Path.Combine(mods, "carloader"));
+                File.Copy(dll, t, true);
+            }
+            // the answer of an older loader is not this one's
+            if (same && all.Any(m => File.Exists(Path.Combine(m, "carloader", "archives-ok.txt")))) return;
+            foreach (string mods in all) { Directory.CreateDirectory(Path.Combine(mods, "carloader")); try { File.Delete(Path.Combine(mods, "carloader", "archives-ok.txt")); } catch { } }
+            throw new Failure("ما قدرت أتأكد إن لانشرك يقبل ملف اللعبة المعدّل، فما لمست ملف اللعبة.\r\n\r\n"
+                + "حطيت carloader.dll الجديد في مجلد المودات. شغّل اللعبة مرة وحدة لين تدخل العالم، سكّرها، وبعدها ارجع وفعّل الخيار.\r\n\r\n"
+                + "إذا ما تفعّل بعدها فلانشرك ما يدعم هالطريقة (اللعبة فيه بترفض الملف المعدّل وما تشتغل): استخدم الطريقة العادية mods\\carloader.");
+        }
+
         static void Restore(string known)
         {
             string game = Game();
@@ -1079,6 +1110,7 @@ namespace Czft
                     // The second way: the car's files inside the game's own archive (Install.cs). Its pictures
                     // still go through the loader, which also makes the game take the changed archive.
                     if (listed == null) throw new Failure("ما أعرف مجموعة هالسيارة في ملفات اللعبة: ركّبها بالطريقة العادية");
+                    Ready(install);
                     var inside = files.Where(f => f.EndsWith(".zft", StringComparison.OrdinalIgnoreCase)).ToList();
                     try { target = GameFiles.Install(Game(), Data, listed.Group, carName, inside, s => log.AppendLine(s), s => Say(96, s)); }
                     finally { File.WriteAllText(Path.Combine(work, "build.log"), log.ToString(), new UTF8Encoding(false)); }

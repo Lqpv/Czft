@@ -74,7 +74,7 @@ namespace Czft
 
     class App : Form
     {
-        public const string AppVersion = "1.3.0";
+        public const string AppVersion = "1.4.0";
         const string Repo = "Lqpv/Czft";
         const string Name_ = "Czft";
         const float W = 1000, H = 640;
@@ -517,9 +517,19 @@ namespace Czft
                 + "• قبل أي تغيير ينحفظ اللي بيتغيّر من ملف اللعبة في مجلد " + GameFiles.BackupDir + " جنبه، وترجّع الملف الأصلي بأي وقت من الإعدادات.\r\n"
                 + "• ملف اللعبة يكبر من 150 إلى 700 ميقا لكل فئة سيارات تركّب فيها (مرة وحدة للفئة).\r\n"
                 + "• اللعبة لازم تكون مسكّرة وقت التركيب.\r\n"
+                + "• تنبيه: فيه احتمال يخرب ملف اللعبة وما تشتغل اللعبة (لانشر ما يدعم الطريقة، انقطاع وقت الكتابة، تحديث للعبة). خل عندك نسخة من ملفات اللعبة ترجع لها.\r\n"
+                + "• البرنامج ما يكتب إلا بعد ما يتأكد إن لانشرك يقبل الملف المعدّل (يبي تشغيل اللعبة مرة وحدة بـ carloader.dll الجديد).\r\n"
                 + "• carloader.dll يبقى في mods: هو اللي يخلّي اللعبة تقبل الملف المعدّل، وصور الموتر تجي منه.\r\n"
                 + "• شكل الموتر وتضرره نفس الطريقة العادية بالضبط: اللي يتغيّر مكان الملفات بس.\r\n\r\n"
                 + "تفعّلها؟", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
+            if (archive)
+            {
+                // on only once the runner's game was seen taking the loader's switch (Engine.Ready); the engine
+                // says what to do when it was not
+                archive = false;
+                if (!IsBinDir(bin)) BrowseBin();
+                if (IsBinDir(bin)) Run(new[] { "runner", bin }, r => { archive = true; SaveSettings(); Invalidate(); });
+            }
             SaveSettings();
             Invalidate();
         }
@@ -937,6 +947,13 @@ namespace Czft
                     Text = cars.Count > 0 ? cars.Count + " سيارة: " + string.Join("، ", cars.ToArray()) : "ملف اللعبة معدّل من هالبرنامج" });
                 t.Controls.Add(back);
             }
+            // the cars this program put in the game, and taking them out
+            bool list = false;
+            var mine = Btn("السيارات المركّبة");
+            mine.Click += delegate { list = true; f.DialogResult = DialogResult.Cancel; };
+            t.Controls.Add(new Label { Text = "في اللعبة:", AutoSize = true, Margin = new Padding(3, 8, 3, 3) });
+            t.Controls.Add(new Label { AutoSize = true, Margin = new Padding(3, 8, 3, 3), ForeColor = Color.FromArgb(170, 170, 185), Text = "تشوف اللي ركّبته وتحذف اللي تبي" });
+            t.Controls.Add(mine);
             var ok = Btn("احفظ"); ok.DialogResult = DialogResult.OK;
             t.Controls.Add(new Label()); t.Controls.Add(ok);
             f.Controls.Add(t);
@@ -948,6 +965,113 @@ namespace Czft
                 SaveSettings();
                 Say(Missing() ?? (model == null ? "انحفظت الإعدادات. اسحب ملف الموتر عشان نبدأ" : "انحفظت الإعدادات"));
             }
+            Invalidate();
+            if (restore) RestoreGame();
+            else if (list) ShowInstalled();
+        }
+
+        // ---- The installed cars ---------------------------------------------------------------------------------
+        // A car in the runner's mods\carloader is its files there (<car>.zft, _mid, _hi, and its pictures .ctex);
+        // a car inside the game's own file is in the list Install.cs keeps. The first kind is taken out one by one
+        // by deleting its files; the second kind only all together, by putting the game's own file back.
+        static readonly string[] CarFiles = { "_hi.zft", "_mid.zft", ".zft", ".ctex" };
+
+        List<string> CarloaderDirs()
+        {
+            var dirs = new List<string>();
+            if (!IsBinDir(bin)) return dirs;
+            foreach (string mods in Runners.ModsDirs(bin, "carloader.dll", true))
+            {
+                string d = Path.Combine(mods, "carloader");
+                if (Directory.Exists(d)) dirs.Add(d);
+            }
+            return dirs;
+        }
+
+        // car -> its files in the mods folders
+        SortedDictionary<string, List<string>> LooseCars()
+        {
+            var cars = new SortedDictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (string dir in CarloaderDirs())
+                foreach (string file in Directory.GetFiles(dir))
+                {
+                    string n = Path.GetFileName(file).ToLowerInvariant();
+                    string end = CarFiles.FirstOrDefault(e => n.EndsWith(e));
+                    if (end == null || n.Length == end.Length) continue;
+                    string car = n.Substring(0, n.Length - end.Length);
+                    if (!cars.ContainsKey(car)) cars[car] = new List<string>();
+                    cars[car].Add(file);
+                }
+            return cars;
+        }
+
+        void ShowInstalled()
+        {
+            if (busy) return;
+            bool restore = false;
+            var f = new Form
+            {
+                Text = "السيارات المركّبة", RightToLeft = RightToLeft.Yes, RightToLeftLayout = true, Font = new Font("Segoe UI", 10f),
+                FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false,
+                StartPosition = FormStartPosition.CenterParent, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(14), BackColor = Color.FromArgb(24, 22, 34), ForeColor = Color.White
+            };
+            var t = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, Dock = DockStyle.Fill };
+            var box = new ListBox { Width = 560, Height = 260, BackColor = Color.FromArgb(36, 33, 50), ForeColor = Color.White, BorderStyle = BorderStyle.FixedSingle, SelectionMode = SelectionMode.MultiExtended, IntegralHeight = false };
+            var note = new Label { AutoSize = true, MaximumSize = new Size(560, 0), ForeColor = Color.FromArgb(170, 170, 185), Margin = new Padding(3, 8, 3, 8) };
+            var keys = new List<string>();      // "L:<car>" a car of the mods folder, "A:<car>" one inside the game's file
+            Action fill = () =>
+            {
+                box.Items.Clear(); keys.Clear();
+                foreach (var c in LooseCars())
+                {
+                    long size = c.Value.Sum(x => new FileInfo(x).Length);
+                    bool pics = c.Value.Any(x => x.EndsWith(".ctex", StringComparison.OrdinalIgnoreCase));
+                    int n = c.Value.Count(x => !x.EndsWith(".ctex", StringComparison.OrdinalIgnoreCase));
+                    box.Items.Add(c.Key + "   —   مجلد المودات، " + (n > 0 ? n + " ملف" : "صور بس") + (pics && n > 0 ? " وصور" : "") + "، " + ((size + (1 << 19)) >> 20) + " ميقا");
+                    keys.Add("L:" + c.Key);
+                }
+                foreach (string c in GameFiles.Cars(game)) { box.Items.Add(c + "   —   داخل ملف اللعبة"); keys.Add("A:" + c); }
+                note.Text = box.Items.Count == 0 ? "ما فيه سيارات مركّبة من البرنامج في هاللانشر."
+                    : "الحذف يرجّع سيارة اللعبة الأصلية مكان الموتر. اللي داخل ملف اللعبة تنحذف كلها مع بعض (بترجيع الملف الأصلي).";
+            };
+            Func<List<string>, bool> remove = picked =>
+            {
+                if (picked.Count == 0) { Ask("اختر سيارة من القائمة أول."); return false; }
+                if (IsBinDir(bin) && Runners.Running(bin)) { Ask("اللعبة شغّالة: سكّرها أول وبعدين احذف."); return false; }
+                var loose = picked.Where(k => k.StartsWith("L:")).Select(k => k.Substring(2)).ToList();
+                bool inside = picked.Any(k => k.StartsWith("A:"));
+                var all = GameFiles.Cars(game);
+                string text = "";
+                if (loose.Count > 0) text += "تنحذف ملفات: " + string.Join("، ", loose.ToArray()) + " من مجلد المودات.\r\n\r\n";
+                if (inside) text += "السيارات اللي داخل ملف اللعبة ما تنحذف وحدة وحدة: يرجع ملف اللعبة الأصلي، وترجع كلها سيارات اللعبة (" + string.Join("، ", all.ToArray()) + ").\r\n\r\n";
+                if (Ask(text + "تكمل؟", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return false;
+                var failed = new List<string>();
+                var cars = LooseCars();
+                foreach (string car in loose)
+                    if (cars.ContainsKey(car))
+                        foreach (string file in cars[car])
+                        {
+                            // its pictures stay while the car is also inside the game's file: they are that one's too
+                            if (!inside && all.Contains(car) && file.EndsWith(".ctex", StringComparison.OrdinalIgnoreCase)) continue;
+                            try { File.Delete(file); } catch { failed.Add(Path.GetFileName(file)); }
+                        }
+                if (failed.Count > 0) Ask("ما قدرت أحذف: " + string.Join("، ", failed.ToArray()) + "\r\n\r\nتأكد إن اللعبة مسكّرة وجرب مرة ثانية.");
+                if (inside) { restore = true; f.DialogResult = DialogResult.Cancel; }
+                return true;
+            };
+            var one = Btn("احذف المحددة");
+            one.Click += delegate { if (remove(box.SelectedIndices.Cast<int>().Select(i => keys[i]).ToList())) fill(); };
+            var every = Btn("احذف الكل");
+            every.Click += delegate { if (keys.Count == 0) Ask("ما فيه شي ينحذف."); else if (remove(keys.ToList())) fill(); };
+            var close = Btn("إغلاق"); close.DialogResult = DialogResult.Cancel;
+            var row = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill };
+            row.Controls.Add(one); row.Controls.Add(every); row.Controls.Add(close);
+            t.Controls.Add(box); t.Controls.Add(note); t.Controls.Add(row);
+            f.Controls.Add(t);
+            f.CancelButton = close;
+            fill();
+            f.ShowDialog(this);
             Invalidate();
             if (restore) RestoreGame();
         }
