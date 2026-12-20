@@ -58,7 +58,7 @@
 
 ### التركيب داخل ملفات اللعبة (خيار إضافي)
 
-الطريقة العادية تحط ملفات الموتر في `mods\carloader` وما تلمس ملفات اللعبة. وفيه طريقة ثانية تشغّلها من الزر
+الطريقة العادية تحط ملفات الموتر في `mods\carloader` وما تلمس ملفات اللعبة. وفيه طريقة ثانية للمتقدمين تشغّلها من الإعدادات (الترس) ← «متقدم»،
 «داخل ملفات اللعبة نفسها»: تكتب ملفات الموتر **داخل `levels.rpf` نفسه** مكان ملفات السيارة الأصلية، مثل باكات السيارات
 اللي تبدّل ملفات اللعبة.
 
@@ -78,7 +78,7 @@
 
 ### السيارات المركّبة وحذفها
 
-من الإعدادات (الترس) ← **«السيارات المركّبة»**: قائمة بكل موتر ركّبه البرنامج في لانشرك. اختر وحدة أو أكثر واضغط «احذف المحددة»، أو «احذف الكل»، وترجع سيارة اللعبة الأصلية مكانها. السيارات اللي داخل ملف اللعبة تنحذف كلها مع بعض (بترجيع الملف الأصلي). اللعبة لازم تكون مسكّرة.
+صفحة **«سياراتي المركّبة»** في أعلى البرنامج: قائمة بكل موتر ركّبه البرنامج في لانشرك. اضغط «احذف» جنب أي موتر، أو «احذف الكل»، وترجع سيارة اللعبة الأصلية مكانها. السيارات اللي داخل ملف اللعبة تنحذف كلها مع بعض (بترجيع الملف الأصلي). اللعبة لازم تكون مسكّرة.
 
 ### carloader.dll
 
@@ -114,6 +114,8 @@
 أو تنشر نسخة معدّلة بدون إذن. التفاصيل في [LICENSE](LICENSE). GTA VI وأسماؤها لأصحابها، والبرنامج مو تابع لهم.
 
 </div>
+
+خط البرنامج IBM Plex Sans Arabic، موجود داخل `Czft.exe` برخصة SIL Open Font License 1.1 (`app/fonts/OFL.txt`).
 
 ## English
 
@@ -178,7 +180,7 @@ with `paint` or `body`. On an error, the details are in `data\last-run.log`.
 
 ### Installing inside the game's files (optional)
 
-The usual way puts the car's files in `mods\carloader` and leaves the game's files alone. A second way, the switch
+The usual way puts the car's files in `mods\carloader` and leaves the game's files alone. A second way for advanced users, turned on in the settings (the gear) under "Advanced",
 "inside the game's own files", writes the car's files **inside `levels.rpf` itself**, in the place of the game car's
 own files, the way car packs that rewrite the game's files do.
 
@@ -200,7 +202,7 @@ own files, the way car packs that rewrite the game's files do.
 
 ### Installed cars and removing them
 
-Settings (the gear) → **"Installed cars"**: a list of every car Czft put in your runner. Pick one or more and press "Remove selected", or "Remove all", and the game's own car is back in its place. Cars inside the game's file go all together (by putting the game's own file back). The game must be closed.
+The **"My installed cars"** page at the top of the window: a list of every car Czft put in your runner. Press "Remove" beside a car, or "Remove all", and the game's own car is back in its place. Cars inside the game's file go all together (by putting the game's own file back). The game must be closed.
 
 ### carloader.dll
 
@@ -246,3 +248,5 @@ Game file format notes from vicerpf (MIT, Ethan Aldrich).
 Copyright (c) 2026 Lqpv. You may download the official releases and use them for yourself, free of charge. You may not
 redistribute, sell, or publish modified versions without permission. See [LICENSE](LICENSE). GTA VI and its names
 belong to their owners; Czft is not affiliated with or endorsed by them.
+
+The app's typeface is IBM Plex Sans Arabic, carried inside `Czft.exe` under the SIL Open Font License 1.1 (`app/fonts/OFL.txt`).
