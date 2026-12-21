@@ -207,8 +207,51 @@ namespace Czft
             return notes.Sum(n => (n.Level == Bad ? 10 : n.Level == Warn ? 1 : 0) + n.Cost);
         }
 
+        // The new body collides as the game car does: its collision shape is not changed. Where the model stands
+        // well over the game car's own body for a good length (an estate on a pickup's open bed, a van on a
+        // saloon's boot), other cars drive into the model there. Looked at along the middle of the car, in slices.
+        public static Note Shape(IEnumerable<Part> stock, List<Piece> pieces, string carName)
+        {
+            const double Slice = 0.25, Half = 0.45;
+            var game = new Dictionary<int, double>(); var mine = new Dictionary<int, double>();
+            foreach (Part p in stock)
+            {
+                if (p.Count == 0 || p.Points == null) continue;
+                for (int i = 0; i < p.Count; i++)
+                {
+                    if (Math.Abs(p.Points[i * 3]) > Half) continue;
+                    int k = (int)Math.Floor(p.Points[i * 3 + 1] / Slice); double z = p.Points[i * 3 + 2], was;
+                    if (!game.TryGetValue(k, out was) || z > was) game[k] = z;
+                }
+            }
+            foreach (Piece p in pieces)
+                for (int i = 0; i < p.Verts; i++)
+                {
+                    if (Math.Abs(p.P[i * 3]) > Half) continue;
+                    int k = (int)Math.Floor(p.P[i * 3 + 1] / Slice); double z = p.P[i * 3 + 2], was;
+                    if (!mine.TryGetValue(k, out was) || z > was) mine[k] = z;
+                }
+            if (game.Count < 6 || mine.Count < 6) return null;
+            int run = 0, longest = 0, at = 0;
+            for (int k = game.Keys.Min(); k <= game.Keys.Max(); k++)
+            {
+                double g, m;
+                if (game.TryGetValue(k, out g) && mine.TryGetValue(k, out m) && m - g > 0.35)
+                {
+                    run++;
+                    if (run > longest) { longest = run; at = k; }
+                }
+                else run = 0;
+            }
+            double length = longest * Slice;
+            if (length < 0.75) return new Note { Level = Good, Tag = "shape" };
+            string where = (at - longest / 2.0) * Slice < 0 ? "ورا" : "قدام";
+            return new Note { Level = Warn, Tag = "shape", Cost = 0.5 + length * 0.2,
+                Text = string.Format("جسم الموتر أعلى من جسم {0} {1} بطول {2:0.0} م: السيارات بتدخل فيه هناك لأن الصدام يبقى صدام {0} (اختر سيارة شكلها أقرب)", carName, where, length) };
+        }
+
         static readonly Dictionary<string, string> TagName = new Dictionary<string, string> {
-            { "size", "المقاس" }, { "wheels", "العجلات" }, { "driver", "السواق" }, { "doors", "الأبواب" }, { "detail", "التفاصيل" },
+            { "size", "المقاس" }, { "shape", "الصدام" }, { "wheels", "العجلات" }, { "driver", "السواق" }, { "doors", "الأبواب" }, { "detail", "التفاصيل" },
             { "paint", "الصبغ" }, { "moving", "القطع المتحركة" }, { "front", "الاتجاه" }, { "pictures", "صور الموتر" } };
 
         public static string NameOf(string tag) { string s; return TagName.TryGetValue(tag, out s) ? s : tag; }

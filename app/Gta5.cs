@@ -118,6 +118,57 @@ namespace Czft
             return shaderOf.TryGetValue(hash, out s) ? s : hash.ToString("x8");
         }
 
+        // The pictures file (.ytd) the user picked for a model: kept as "model path|ytd path" lines in the data folder,
+        // so the engine (another run of this program) finds it too.
+        static string PickedList
+        {
+            get
+            {
+                string d = Environment.GetEnvironmentVariable("CZFT_DATA");
+                if (string.IsNullOrEmpty(d)) d = Path.Combine(Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location), "data");
+                return Path.Combine(d, "pictures.txt");
+            }
+        }
+        static string ModelKey(string model)
+        {
+            string full = Path.GetFullPath(model), stem = Path.GetFileNameWithoutExtension(full);
+            if (stem.EndsWith("_hi", StringComparison.OrdinalIgnoreCase)) stem = stem.Substring(0, stem.Length - 3);
+            return Path.Combine(Path.GetDirectoryName(full), stem).ToLowerInvariant();
+        }
+        public static string Picked(string model)
+        {
+            try
+            {
+                if (!File.Exists(PickedList)) return null;
+                string key = ModelKey(model);
+                foreach (string line in File.ReadAllLines(PickedList))
+                {
+                    int bar = line.IndexOf('|');
+                    if (bar > 0 && line.Substring(0, bar) == key) return line.Substring(bar + 1);
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return null;
+        }
+        public static void Pick(string model, string ytd)
+        {
+            string key = ModelKey(model);
+            var lines = new List<string>();
+            if (File.Exists(PickedList)) foreach (string line in File.ReadAllLines(PickedList)) if (!line.StartsWith(key + "|")) lines.Add(line);
+            if (!string.IsNullOrEmpty(ytd)) lines.Add(key + "|" + Path.GetFullPath(ytd));
+            Directory.CreateDirectory(Path.GetDirectoryName(PickedList));
+            File.WriteAllLines(PickedList, lines.ToArray());
+        }
+        // The pictures file ReadFile would take for a model with nothing picked, or null.
+        public static string Beside(string model)
+        {
+            string full = Path.GetFullPath(model), stem = Path.GetFileNameWithoutExtension(full);
+            if (stem.EndsWith("_hi", StringComparison.OrdinalIgnoreCase)) stem = stem.Substring(0, stem.Length - 3);
+            string tex = Path.Combine(Path.GetDirectoryName(full), stem + ".ytd");
+            return File.Exists(tex) ? tex : null;
+        }
+
         public static CarModel ReadFile(string path)
         {
             // the detailed model when the plain one was dropped: car.yft -> car_hi.yft beside it
@@ -131,6 +182,14 @@ namespace Czft
             // its pictures: car.ytd beside it, and car+hi.ytd (the same pictures, finer) when that is there too
             byte[] ytd = null, fine = null;
             string tex = Path.Combine(dir, stem + ".ytd"), texFine = Path.Combine(dir, stem + "+hi.ytd");
+            // or the pictures file the user picked for this model, wherever it is and whatever its name
+            string own = Picked(path);
+            if (own != null && File.Exists(own))
+            {
+                tex = own;
+                string o = Path.Combine(Path.GetDirectoryName(own), Path.GetFileNameWithoutExtension(own) + "+hi.ytd");
+                if (File.Exists(o)) texFine = o;
+            }
             if (File.Exists(tex)) ytd = File.ReadAllBytes(tex);
             if (File.Exists(texFine)) fine = File.ReadAllBytes(texFine);
             return Read(Rsc.Open(File.ReadAllBytes(path)), ytd != null && Rsc.Is(ytd) ? Rsc.Open(ytd) : null, fine != null && Rsc.Is(fine) ? Rsc.Open(fine) : null);

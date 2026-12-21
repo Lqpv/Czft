@@ -17,11 +17,17 @@
 //! `mods\carloader\archives.txt` is there (Czft writes it, and takes it away when it puts the game's own
 //! file back) that one check is turned off. Nothing else of the game is changed for it.
 //!
+//! Cars with names of their own, beside the game's, are in `mods\carloader\new` (`addon.rs`).
+//!
+//! A key (F4) opens a small list of the installed cars in the game, to put one before the player (`menu.rs`).
+//!
 //! Log: `logs\carloader.log` beside the `mods` folder. `CARLOADER=0` turns it off.
 
 #![allow(clippy::missing_safety_doc)]
 
+mod addon;
 mod hook;
+mod menu;
 mod tex;
 
 use std::collections::HashMap;
@@ -131,13 +137,15 @@ fn start() {
     let count: usize = files.values().map(Vec::len).sum();
     log(&format!("files found in {}: {count}", dir.display()));
     let pictures = tex::load(&dir);
+    let new_cars = addon::load(&dir.join("new"));
+    menu::load(&dir);
     let archives = dir.join("archives.txt").is_file();
     if archives {
         log("cars inside the game's archives (archives.txt)");
     }
     // told anew by every start of the game: the runner may have changed
     let _ = std::fs::remove_file(dir.join(READY));
-    if count == 0 && !pictures && !archives {
+    if count == 0 && !pictures && !archives && !new_cars {
         log("nothing to load: only looking whether this runner can take a changed archive");
     }
     ARCHIVES.store(archives, Relaxed);
@@ -212,7 +220,9 @@ fn scan(dir: &Path, into: &mut HashMap<u64, Vec<(u8, CString)>>, depth: u32) {
         let path = entry.path();
         let Ok(kind) = entry.file_type() else { continue };
         if kind.is_dir() {
-            if depth < 4 {
+            // the new cars' folder has rules of its own (addon.rs)
+            let new_cars = depth == 0 && path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("new"));
+            if depth < 4 && !new_cars {
                 scan(&path, into, depth + 1);
             }
             continue;
@@ -299,7 +309,11 @@ unsafe fn found(base: usize, size: usize) {
         }
     }
     // SAFETY: as above.
-    unsafe { tex::install(base) };
+    unsafe {
+        tex::install(base);
+        addon::install(base, size);
+        menu::install(base, size);
+    }
 }
 
 #[repr(C)]
@@ -395,7 +409,7 @@ unsafe extern "C" fn on_register(regs: *mut Regs) {
         }
     }
     let Some(files) = FILES.get() else { return };
-    if files.is_empty() {
+    if files.is_empty() && !addon::any() {
         return;
     }
     let b = BASE.load(Relaxed);
@@ -418,20 +432,23 @@ unsafe extern "C" fn on_register(regs: *mut Regs) {
         return;
     }
     // SAFETY: a collection's method table and two of its methods, as the registration calls them.
-    let (name, ty) = unsafe {
+    let (name, ty, name32) = unsafe {
         let methods = *(collection as *const u64);
         if !pointer_ok(methods) {
             return;
         }
         let name: unsafe extern "C" fn(u64, u32) -> u64 = std::mem::transmute(*((methods as usize + NAME) as *const usize));
         let name = name(collection, handle);
-        if !files.contains_key(&name) {
+        if !files.contains_key(&name) && !addon::any() {
             return;
         }
         let ty: unsafe extern "C" fn(u64, u32) -> u32 = std::mem::transmute(*((methods as usize + TYPE) as *const usize));
-        (name, ty(collection, handle) as u8)
+        let name32: unsafe extern "C" fn(u64, u32) -> u32 = std::mem::transmute(*((methods as usize + NAME - 8) as *const usize));
+        (name, ty(collection, handle) as u8, name32(collection, handle))
     };
-    let Some((_, path)) = files.get(&name).and_then(|all| all.iter().find(|f| f.0 == ty)) else { return };
+    // a loose file of that name first; then an archive's asset map with the new cars' rows
+    let own = files.get(&name).and_then(|all| all.iter().find(|f| f.0 == ty)).map(|f| &f.1);
+    let Some(path) = own.or_else(|| addon::map_for(name, ty)) else { return };
     // SAFETY: the streamer's own way to add a file by its path; it takes its own lock.
     let index = unsafe {
         let add: unsafe extern "C" fn(u64, *const u8, u8, u8) -> u32 = std::mem::transmute((b + RAW_ADD) as usize);
@@ -439,6 +456,12 @@ unsafe extern "C" fn on_register(regs: *mut Regs) {
     };
     if index == 0xFFFF {
         log(&format!("the game could not open {}: its own entry stays", path.to_string_lossy()));
+        return;
+    }
+    // A new cars' file is not named like the entry it stands for: the game is told the entry's names.
+    // SAFETY: this build's image, its loose streamer checked above.
+    if own.is_none() && !unsafe { addon::name_swap(b, index, name32, name) } {
+        log(&format!("the names of {} could not be set: the game's own entry stays", path.to_string_lossy()));
         return;
     }
     // The loose streamer is collection 0: its handles are the bare index.

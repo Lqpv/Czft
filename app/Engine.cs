@@ -65,14 +65,66 @@ namespace Czft
             try
             {
                 string cmd = argv.Length > 0 ? argv[0] : "";
+                // --collide <front,rear,width,height in cm>: the user's own changes to the collision shape (Collide.cs)
+                int cx = Array.IndexOf(argv, "--collide");
+                if (cx >= 0 && cx + 1 < argv.Length)
+                {
+                    string[] w = argv[cx + 1].Split(',');
+                    for (int a = 0; a < 4 && a < w.Length; a++)
+                    {
+                        double v;
+                        if (double.TryParse(w[a], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v)) Collide.Extra[a] = Math.Max(-0.6, Math.Min(0.6, v / 100));
+                    }
+                }
+                // --drop <a,b,...>: groups of the game car's kept pieces the user took out (Bay.Group)
+                int dx = Array.IndexOf(argv, "--drop");
+                if (dx >= 0 && dx + 1 < argv.Length) Bay.Dropped = new HashSet<string>(argv[dx + 1].ToLowerInvariant().Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries));
+                int zx = Array.IndexOf(argv, "--size");
+                double pct;
+                if (zx >= 0 && zx + 1 < argv.Length && double.TryParse(argv[zx + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out pct))
+                    Size = Math.Max(0.5, Math.Min(1.5, pct / 100));
                 if (cmd == "probe" && argv.Length > 1) Probe(argv[1]);
                 else if (cmd == "prep" && argv.Length > 2) Prep(argv[1], argv[2], argv.Contains("--flip"), argv.Contains("--stretch"), 1.0, false);
+                else if (cmd == "hit" && argv.Length > 1)
+                {
+                    // hit <work folder>: only the collision shape's picture again, after the user changed it
+                    var job = ReadJson(Path.Combine(argv[1], "job.json"));
+                    double gf = Num(job["front_axle_y"]), gr = gf - Num(job["wheelbase"]);
+                    double[] ax = job.ContainsKey("axles") ? Seq(job["axles"]).Select(Num).ToArray() : null;
+                    Result(new Dictionary<string, object> { { "collide", WriteHit(argv[1], LoadStock(job["name"].ToString()), LoadMesh(Path.Combine(argv[1], "model.mesh")), gf, gr, ax != null ? ax[0] : gf, ax != null ? ax[1] : gr) } });
+                }
                 else if (cmd == "build" && argv.Length > 1)
                 {
                     // --install <the runner's folder>: put the files in its mods. --mods <the same>: only look there
                     // for the pictures other converted cars have taken.
                     int i = Array.IndexOf(argv, "--install"), k = Array.IndexOf(argv, "--mods");
-                    Build(argv[1], i >= 0 && i + 1 < argv.Length ? argv[i + 1] : null, k >= 0 && k + 1 < argv.Length ? argv[k + 1] : null, argv.Contains("--archive"));
+                    // --new <name>: a car of its own beside the game's (NewCar.cs), under that name or the nearest free one.
+                    int n = Array.IndexOf(argv, "--new");
+                    // --engine-drop <cm>: the user's own change to the height of the game car's engine (Bay.cs)
+                    int ed = Array.IndexOf(argv, "--engine-drop");
+                    double cm;
+                    if (ed >= 0 && ed + 1 < argv.Length && double.TryParse(argv[ed + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out cm))
+                        Bay.Extra = Math.Max(Bay.Least, Math.Min(Bay.Most, cm / 100));
+                    // --over <new car's folder>: the new car made again takes that car's place
+                    int ov = Array.IndexOf(argv, "--over");
+                    if (ov >= 0 && ov + 1 < argv.Length) Over = argv[ov + 1].ToLowerInvariant();
+                    // what the car was made with, kept beside it so the window can open it again as it was
+                    foreach (string key in new[] { "--collide", "--drop", "--engine-drop" })
+                    {
+                        int at = Array.IndexOf(argv, key);
+                        if (at >= 0 && at + 1 < argv.Length) Made[key.Substring(2)] = argv[at + 1];
+                    }
+                    Build(argv[1], i >= 0 && i + 1 < argv.Length ? argv[i + 1] : null, k >= 0 && k + 1 < argv.Length ? argv[k + 1] : null, argv.Contains("--archive"),
+                        n >= 0 && n + 1 < argv.Length ? argv[n + 1] : null);
+                }
+                else if (cmd == "unnew" && argv.Length > 2)
+                {
+                    // unnew <the runner's folder> <car>...: takes new cars out and writes the two tables again
+                    var mods = Runners.ModsDirs(argv[1], "carloader.dll", true);
+                    Say(30, "أحذف السيارة وأرتب جداول اللعبة");
+                    NewCars.Remove(Game(), Data, mods, argv.Skip(2).Select(a => a.ToLowerInvariant()).ToList());
+                    Say(100, "خلص");
+                    Result(new Dictionary<string, object> { { "removed", argv.Skip(2).ToArray() } });
                 }
                 else if (cmd == "runner" && argv.Length > 1) { Ready(argv[1]); Result(new Dictionary<string, object> { { "ready", true } }); }
                 else if (cmd == "restore")
@@ -97,6 +149,20 @@ namespace Czft
         }
 
         static string OneLine(string s) { return s.Replace("\r\n", "  ").Replace("\n", "  "); }
+        // The collision shape as the build will make it, for the window to show over the body. "" when it fails.
+        static string WriteHit(string work, Stock stock, List<Piece> pieces, double gameFront, double gameRear, double front, double rear)
+        {
+            string path = Path.Combine(work, "collide.mesh");
+            try
+            {
+                var data = (byte[])stock.Data.Clone();
+                Collide.Apply(data, stock.Virt, Collide.Of(pieces, gameFront, gameRear, front, rear), null);
+                Solid.Save(path, Collide.Solids(data, stock.Virt));
+                return path;
+            }
+            catch { return ""; }
+        }
+
         static void Say(int pct, string msg) { stdout.WriteLine("@P " + pct + " " + OneLine(msg)); }
         static void Result(object v) { stdout.WriteLine("@R " + Js().Serialize(v)); }
 
@@ -291,6 +357,24 @@ namespace Czft
 
         // ---- Steps -----------------------------------------------------------------------------------------------
         // The model's units to metres: the factor that puts its wheelbase where a car's is.
+        // The user's own word on the model's size (--size, in hundredths): some models are drawn bigger than the car.
+        static double Size = 1.0;
+
+        static string Over;
+        static readonly Dictionary<string, string> Made = new Dictionary<string, string>();
+
+        // The lines that say how a car was made: its model's file, the game car, and the user's own settings.
+        static string MadeLines(string work, Dictionary<string, object> job, string carName)
+        {
+            var sb = new StringBuilder();
+            try { sb.Append("source=" + Str(ReadJson(Path.Combine(work, "probe_result.json")), "source") + "\r\n"); } catch { }
+            sb.Append("car=" + carName + "\r\n");
+            if (job.ContainsKey("flip") && (bool)job["flip"]) sb.Append("flip=1\r\n");
+            if (job.ContainsKey("size")) sb.Append("size=" + ((int)Math.Round(Num(job["size"]) * 100)).ToString() + "\r\n");
+            foreach (var kv in Made) sb.Append(kv.Key + "=" + kv.Value + "\r\n");
+            return sb.ToString();
+        }
+
         static double RealScale(double wb)
         {
             foreach (double f in new[] { 1, 0.01, 100, 0.0254, 0.3048, 0.1, 10, 0.001, 1000 })
@@ -342,14 +426,14 @@ namespace Czft
                 triangles += p.Tris;
             }
             double f = RealScale(m.Wheelbase);
-            double wb = m.Wheelbase * f, track = m.Track * f;
+            double wb = m.Wheelbase * f * Size, track = m.Track * f * Size;
             int doors = Math.Max(0, m.Doors);
             var cars = Cars();
             if (cars.Count == 0) throw new Failure("ما في قائمة سيارات (cars.json)");
             // The game cars, best fit first: by the check every one of them gets (size against the car's own body,
             // which the new one collides as, its wheels against the model's arches, the driver's place, the doors),
             // then by how near the axles are, which the game's wheels are moved to anyway.
-            Facts facts = Check.Measure(model, m, false, model.Kind == "gta5" ? 1.0 : f);
+            Facts facts = Check.Measure(model, m, false, (model.Kind == "gta5" ? 1.0 : f) * Size);
             var judged = new Dictionary<string, List<Note>>();
             foreach (var c in cars) judged[c.Name] = Check.Fit(facts, c, Check.FrontY(facts, c), true);
             Func<Car, double> far = c => Check.Cost(judged[c.Name]) + 0.15 * Math.Abs(c.Wb - wb) + 0.15 * Math.Abs(c.Track - track);
@@ -405,7 +489,7 @@ namespace Czft
             if (stockAxles != null)
             {
                 // the model's own size; its axles as near the game car's as the cabin allows
-                s = model.Kind == "gta5" ? 1.0 : RealScale(m.Wheelbase);
+                s = (model.Kind == "gta5" ? 1.0 : RealScale(m.Wheelbase)) * Size;
                 double wb = m.Wheelbase * s, between = (stockAxles[0] + stockAxles[1]) / 2;
                 frontY = between + wb / 2;
                 Bone seat = Zft.Bones(stock.Res, stock.Drawable).FirstOrDefault(b => b.Name == "seat_dside_f");
@@ -458,6 +542,16 @@ namespace Czft
             // drawn as trim with the model's own pictures instead of being crushed into that one part.
             if (model.Kind == "gta5" && model.Pictures != null && roles.ContainsKey("trim"))
             {
+                // A rear lamp of a GTA V model is a flat face with the lamp's picture on it and no red glass over it:
+                // in the game car's light material it would be a grey face. It is drawn with its picture, and the
+                // lights of that lamp still start from it.
+                foreach (var p in pieces.Where(q => q.Role == "lightinner"))
+                {
+                    string n = p.Name ?? ""; int dot = n.IndexOf('.'); if (dot >= 0) n = n.Substring(0, dot);
+                    string kind = Lamps.Kind(n);
+                    bool rear = kind == "stop" || kind == "rev" || (kind == "ind" && (n.EndsWith("_lr") || n.EndsWith("_rr")));
+                    if (rear && p.UV != null && model.Pictures.ContainsKey(p.Texture ?? "")) p.Role = "trim";
+                }
                 int room = (int)(Caps["lightinner"] * scale), held = 0;
                 foreach (var p in pieces.Where(q => q.Role == "lightinner").OrderBy(q => q.Tris).ToList())
                 {
@@ -500,7 +594,7 @@ namespace Czft
             WriteJson(Path.Combine(work, "parts.json"), partTris);
             var job = new Dictionary<string, object> {
                 { "car", carName }, { "name", name }, { "wheelbase", car.Wb }, { "track", car.Track }, { "front_axle_y", car.FrontY }, { "axle_z", car.AxleZ },
-                { "box", new[] { car.Lo, car.Hi } }, { "roles", roles }, { "keep", keep }, { "budget", budget }, { "flip", flip }, { "scale", scale }, { "stretch", stretch } };
+                { "box", new[] { car.Lo, car.Hi } }, { "roles", roles }, { "keep", keep }, { "budget", budget }, { "flip", flip }, { "scale", scale }, { "stretch", stretch }, { "size", Size } };
             if (stockAxles != null) job["axles"] = new[] { frontY, rearY, frontHalf, rearHalf };
             // where the model's own hinges are, now that it stands on the game car (Hinge.cs)
             if (model.Bones != null)
@@ -510,18 +604,79 @@ namespace Czft
                 if (hinges.Count > 0) job["bones"] = hinges;
             }
             WriteJson(Path.Combine(work, "job.json"), job);
+            // (Check.Shape, the warning about a body standing over the game car's collision shape, is not asked any
+            // more: the shape is fitted to the body, Collide.cs)
             if (quiet) return;
             // what the window draws: the new body in the colours of its roles, what stays of the game car, the game's
             // wheels where they will be and as large as they are, and the ground under them
             Say(75, "أجهز المعاينة");
             var solids = new List<Solid>();
             var kept = new HashSet<string>(keep);
+            // what stays of the game car comes first, as it stands in the game car: the window lowers the engine
+            // room itself (Bay.cs), by what the bonnets ask for and by the user's own change
+            List<Bone> stockBones = Zft.Bones(stock.Res, stock.Drawable);
+            BayPlan bay = Bay.Plan(stock.Parts.Select(gp => gp.Value), stockBones, pieces);
+            var bayParts = new List<KeyValuePair<double, byte[]>>();
+            // one solid for each group of pieces (Bay.Group) of each kept part, so the window can hide what the user
+            // takes out; keptNames names them in the solids' order
+            var keptNames = new List<string>();
+            var pieceNumbers = new Dictionary<string, int>(); var piecePoints = new Dictionary<string, List<double>>();
+            var droppedWas = Bay.Dropped;
+            Bay.Dropped = new HashSet<string>();                    // the picture holds them all
             foreach (var gp in stock.Parts)
             {
                 Part sp = gp.Value;
                 if (sp.Count == 0 || !kept.Contains(gp.Key.Key)) continue;
-                solids.Add(new Solid { Colour = Color.FromArgb(58, 60, 68), P = sp.Points, N = Filler.StockNormals(sp) ?? Normals.OfFaces(sp.Points, sp.Tris), T = sp.Tris });
+                int[] tris = Bay.Machinery(sp, stockBones) ?? sp.Tris;
+                double[] normals = Filler.StockNormals(sp) ?? Normals.OfFaces(sp.Points, sp.Tris);
+                int[] bb = sp.BonesAny();
+                byte[] kinds = bb == null || bay == null ? new byte[sp.Count] : bay.Kinds(sp, bb);
+                double top = bay == null ? 0 : BayPlan.Top(sp, kinds);
+                var groups = new Dictionary<string, List<int>>(); var order = new List<string>();
+                string[] pieceKeys = Bay.PieceKeys(sp, tris, bb, stockBones, pieceNumbers);
+                for (int ti = 0; ti + 2 < tris.Length; ti += 3)
+                {
+                    string g = pieceKeys[ti / 3];
+                    if (!groups.ContainsKey(g)) { groups[g] = new List<int>(); order.Add(g); }
+                    groups[g].Add(tris[ti]); groups[g].Add(tris[ti + 1]); groups[g].Add(tris[ti + 2]);
+                }
+                foreach (string g in order)
+                {
+                    var map = new Dictionary<int, int>(); var P = new List<double>(); var N = new List<double>(); var K = new List<byte>(); var T = new List<int>();
+                    foreach (int v in groups[g])
+                    {
+                        int to;
+                        if (!map.TryGetValue(v, out to))
+                        {
+                            map[v] = to = map.Count;
+                            for (int a = 0; a < 3; a++) { P.Add(sp.Points[v * 3 + a]); N.Add(normals[v * 3 + a]); }
+                            K.Add(kinds[v]);
+                        }
+                        T.Add(to);
+                    }
+                    solids.Add(new Solid { Colour = Color.FromArgb(58, 60, 68), P = P.ToArray(), N = N.ToArray(), T = T.ToArray() });
+                    keptNames.Add(g);
+                    if (!piecePoints.ContainsKey(g)) piecePoints[g] = new List<double>();
+                    piecePoints[g].AddRange(P);
+                    if (bay != null) bayParts.Add(new KeyValuePair<double, byte[]>(top, K.ToArray()));
+                }
             }
+            Bay.SavePieces(Path.Combine(work, "pieces.bin"), piecePoints);
+            Bay.Dropped = droppedWas;
+            // the whole game car as it is, for the window to show before the new body goes on it
+            var whole = new List<Solid>();
+            foreach (var gp in stock.Parts)
+            {
+                Part sp = gp.Value;
+                if (sp.Count == 0 || sp.Tris == null || sp.Tris.Length == 0) continue;
+                bool glass = roles.ContainsKey("glass") && roles["glass"] == gp.Key.Key;
+                whole.Add(new Solid { Colour = glass ? Color.FromArgb(90, 150, 190, 220) : kept.Contains(gp.Key.Key) ? Color.FromArgb(120, 124, 138) : Color.FromArgb(176, 180, 194),
+                    P = sp.Points, N = Filler.StockNormals(sp) ?? Normals.OfFaces(sp.Points, sp.Tris), T = sp.Tris });
+            }
+            string wholePath = Path.Combine(work, "stock.mesh");
+            Solid.Save(wholePath, whole);
+            string bayPath = Path.Combine(work, "bay.bin");
+            if (bay != null) Bay.Save(bayPath, bay, bayParts); else if (File.Exists(bayPath)) File.Delete(bayPath);
             double wheel = car.WheelR > 0.2 ? car.WheelR : m.Radius * s > 0.2 && m.Radius * s < 0.7 ? m.Radius * s : 0.4;
             Note wheelNote = notes.FirstOrDefault(n => n.Tag == "wheels");
             Color rim = wheelNote == null || wheelNote.Level == Check.Good ? Color.FromArgb(168, 170, 178)
@@ -538,6 +693,7 @@ namespace Czft
                 solids.Add(Ball(new[] { at[0], at[1] + 0.02, at[2] + 0.63 }, new[] { 0.1, 0.11, 0.11 }, skin));         // head: its top 74 cm over the seat
                 solids.Add(Ball(new[] { at[0], at[1] - 0.04, at[2] + 0.28 }, new[] { 0.19, 0.12, 0.27 }, skin));        // body
             }
+            int modelFrom = solids.Count;                           // the new body's solids come last
             foreach (var p in pieces)
                 solids.Add(new Solid { Colour = p.Fault ? Color.FromArgb(240, 70, 70) : RoleColour.ContainsKey(p.Role) ? RoleColour[p.Role] : Color.FromArgb(77, 230, 77),
                     P = p.P, N = p.N ?? Normals.OfFaces(p.P, p.T), T = p.T });
@@ -555,9 +711,10 @@ namespace Czft
             lo[2] = Math.Min(lo[2], ground);
             string viewPath = Path.Combine(work, "preview.mesh");
             Solid.Save(viewPath, solids);
+            string hitPath = WriteHit(work, stock, pieces, car.FrontY, car.FrontY - car.Wb, stockAxles != null ? frontY : car.FrontY, stockAxles != null ? rearY : car.FrontY - car.Wb);
             Note sizeNote = notes.FirstOrDefault(n => n.Tag == "size");
             Say(100, "خلصت التجهيز");
-            Result(new Dictionary<string, object> { { "view", viewPath }, { "frame", new[] { lo, hi } }, { "ground", ground },
+            Result(new Dictionary<string, object> { { "view", viewPath }, { "bay", bay != null ? bayPath : "" }, { "collide", hitPath }, { "stock", wholePath }, { "kept", keptNames.ToArray() }, { "model_from", modelFrom }, { "frame", new[] { lo, hi } }, { "ground", ground },
                 { "box", new[] { car.Lo, car.Hi } }, { "size", sizeNote == null ? Check.Good : sizeNote.Level },
                 { "check", Check.Report(notes, carName) }, { "roles", roles }, { "keep", keep }, { "parts", partTris } });
         }
@@ -940,7 +1097,9 @@ namespace Czft
                     log.AppendLine("file " + name);
                     if (tex != null) tex.Parts = 0;
                     if (pieces.Count > 0) data = Filler.Build(o.Data, o.Virt, ref rsc, pieces, keep, flat, line => log.AppendLine(line), out blo, out bhi, out used, tex, cage);
+                    else data = Filler.NoLamps(o.Data, o.Virt, ref rsc, line => log.AppendLine(line)) ?? data;
                     Hinge.Apply(data, o.Virt, hinges, line => log.AppendLine(line));
+                    Collide.Apply(data, o.Virt, Collide.Plan, line => log.AppendLine(line));
                     Zft.WriteLoose(path, data, rsc);
                     return true;
                 }
@@ -1004,12 +1163,13 @@ namespace Czft
             Result(new Dictionary<string, object> { { "restored", true }, { "cars", cars.ToArray() } });
         }
 
-        static void Build(string work, string install, string known = null, bool archive = false)
+        static void Build(string work, string install, string known = null, bool archive = false, string asNew = null)
         {
             string jobFile = Path.Combine(work, "job.json");
             if (!File.Exists(jobFile)) throw new Failure("مجلد العمل ناقص: جهّز الموتر من جديد");
             var job = ReadJson(jobFile);
             string name = Str(job, "name"), carName = Str(job, "car");
+            Bay.LoadPieces(Path.Combine(work, "pieces.bin"));
             string outFile = Path.Combine(work, name + ".zft");
             Say(10, "أحوّل إلى ملف اللعبة (يطول شوي)");
             var log = new StringBuilder();
@@ -1018,9 +1178,21 @@ namespace Czft
             // picture of the game's that no other converted car in the game's mods folders has taken.
             var modsDirs = install == null ? new List<string>() : Runners.ModsDirs(install, "carloader.dll", true);
             var seen = install != null || known == null ? modsDirs : Runners.ModsDirs(known, "carloader.dll", true);
-            Texturing tex = null; string sheetFile = Path.Combine(work, carName + ".ctex");
             // the crash cage every new vertex takes its place in: it is in the car's far file
             Car listed = Cars().FirstOrDefault(c => c.Name == carName);
+            // A car of its own: its name is settled first, its pictures go by it.
+            string newName = null;
+            if (asNew != null)
+            {
+                if (install == null || archive) throw new Failure("السيارة الجديدة تتركّب في مجلد المودات بس: فعّل «ركّبها في اللعبة» وعطّل التركيب داخل ملف اللعبة");
+                if (listed == null) throw new Failure("ما أعرف مجموعة هالسيارة في ملفات اللعبة: ما تنفع كأساس لسيارة جديدة");
+                if (modsDirs.Count == 0) throw new Failure("ما لقيت لانشر للعبة ولا مجلد mods في: " + install);
+                Say(5, "أختار اسم السيارة الجديدة");
+                var taken = NewCars.Taken(Game(), Data, modsDirs, Cars().Select(c => c.Name), Over);
+                newName = Over != null && Over.Length == carName.Length && !taken(Over) ? Over : NewCars.Fit(asNew, carName, taken);
+            }
+            string owner = newName ?? carName;
+            Texturing tex = null; string sheetFile = Path.Combine(work, owner + ".ctex");
             string farName = listed == null ? null : Extract(Game(), listed, "", false);
             Cage cage = farName == null ? null : Cage.Read(LoadStock(farName).Res);
             if (cage == null) log.AppendLine("no crash cage found for this car: the new vertices keep the places of the game car's nearest ones");
@@ -1048,7 +1220,7 @@ namespace Czft
                     Sheet sheet = Sheet.Make(n => Pic.Load(Path.Combine(work, "tex", n + ".pic")), pieces);
                     if (sheet != null)
                     {
-                        tex = new Texturing { Sheet = sheet, Carrier = Carriers.Pick(seen.Select(m => Path.Combine(m, "carloader")), carName).Name };
+                        tex = new Texturing { Sheet = sheet, Carrier = Carriers.Pick(seen.Select(m => Path.Combine(m, "carloader")), owner).Name };
                         log.AppendLine(string.Format("pictures: {0} on the sheet ({1} made smaller, to {2:0} pixels a metre), in place of the game's {3:x16}", sheet.Count, sheet.Shrunk, sheet.Density, tex.Carrier));
                     }
                 }
@@ -1056,11 +1228,31 @@ namespace Czft
                 {
                     byte[] rsc = stock.Rsc; double[] lo, hi; int used;
                     if (axles != null && !Zft.MoveAxles(stock.Data, stock.Virt, axles[0], axles[1], axles[2], axles[3])) throw new Failure("عظام عجلات سيارة اللعبة ما انعرفت");
+                    // the game car's collision shape goes to the new body's (Collide.cs)
+                    {
+                        double gameFront = Num(job["front_axle_y"]), gameRear = gameFront - Num(job["wheelbase"]);
+                        Collide.Plan = Collide.Of(pieces, gameFront, gameRear, axles != null ? axles[0] : gameFront, axles != null ? axles[1] : gameRear);
+                    }
                     var panels = new Panels();
+                    // the engine's bone moves only with the hinges; without them the engine is pressed like the rest
+                    Bay.Carry = three;
+                    List<Bone> stockBones = Zft.Bones(stock.Res, stock.Drawable);
+                    BayPlan bay = Bay.Plan(stock.Parts.Select(gp => gp.Value), stockBones, pieces);
                     byte[] data = Filler.Build(stock.Data, stock.Virt, ref rsc, pieces, keep, flat, line => log.AppendLine(line), out lo, out hi, out used, tex, cage, panels);
                     if (tex != null && tex.Parts == 0) tex = null;          // the game car has nothing to draw them with
                     hinges = three ? Hinge.Targets(Zft.Bones(stock.Res, stock.Drawable), panels, ownBones, line => log.AppendLine(line)) : null;
+                    // the game car's lamp bones go to the model's lamps (Lamps.cs)
+                    if (hinges != null) foreach (var kv in Lamps.Targets(stockBones, panels, line => log.AppendLine(line))) hinges[kv.Key] = kv.Value;
+                    Lamps.Plan = new Lamps.LightPlan { Model = panels.Lamp, Pieces = pieces, Log = line => log.AppendLine(line) };
+                    foreach (Bone b in stockBones) if (Lamps.Kind(b.Name) != null && !b.Name.EndsWith("_glass")) Lamps.Plan.Bones[b.Name] = b.Pos;
+                    Bone engine = stockBones.FirstOrDefault(x => x.Name == Bay.Engine);
+                    if (hinges != null && bay != null && engine != null && Math.Abs(Bay.Drop(bay, Bay.Extra)) > 0.004)
+                    {
+                        hinges[Bay.Engine] = new[] { engine.Pos[0], engine.Pos[1], engine.Pos[2] + Bay.Drop(bay, Bay.Extra) };
+                        log.AppendLine(string.Format(" engine: {0:0.000} m lower ({1:0.000} for the model's bonnet, {2:0.000} asked for)", -Bay.Drop(bay, Bay.Extra), -bay.Auto, Bay.Extra));
+                    }
                     Hinge.Apply(data, stock.Virt, hinges, line => log.AppendLine(line));
+                    Collide.Apply(data, stock.Virt, Collide.Plan, line => log.AppendLine(line));
                     Say(90, "أكتب الملف");
                     Zft.WriteLoose(outFile, data, rsc);
                     break;
@@ -1070,8 +1262,10 @@ namespace Czft
                     if (tries >= 3) throw new Failure("التحويل وقف: قطعة أكبر من حد اللعبة حتى بعد التخفيف (" + e.Message + ")");
                     Say(10, "قطعة طلعت أكبر من حد اللعبة: أخففها أكثر وأعيد");
                     double scale = (job.ContainsKey("scale") ? Num(job["scale"]) : 1.0) * 0.7;
+                    if (job.ContainsKey("size")) Size = Num(job["size"]);
                     Prep(work, carName, job.ContainsKey("flip") && (bool)job["flip"], job.ContainsKey("stretch") && (bool)job["stretch"], scale, true);
                     job = ReadJson(jobFile);
+                    Bay.LoadPieces(Path.Combine(work, "pieces.bin"));
                 }
             }
             // The car's other files: what the game draws when the car is not the player's own or is further away. They
@@ -1095,7 +1289,45 @@ namespace Czft
             }
             File.WriteAllText(Path.Combine(work, "build.log"), log.ToString(), new UTF8Encoding(false));
             var done = new Dictionary<string, object> { { "file", outFile }, { "size", new FileInfo(outFile).Length }, { "car", carName }, { "files", files.Select(Path.GetFileName).ToArray() } };
-            if (install != null)
+            if (newName != null)
+            {
+                Say(95, "أركبها كسيارة جديدة");
+                string dll = Path.Combine(App, "carloader.dll");
+                if (!File.Exists(dll)) throw new Failure("ما لقيت carloader.dll جنب البرنامج");
+                // its three shapes: the converted ones, and the game car's own for one that was not made
+                var models = new Dictionary<string, string>();
+                foreach (string suffix in NewCars.Suffixes)
+                {
+                    string made = files.FirstOrDefault(f => string.Equals(Path.GetFileName(f), carName + suffix + ".zft", StringComparison.OrdinalIgnoreCase));
+                    if (made == null)
+                    {
+                        string stockName = Extract(Game(), listed, suffix, false);
+                        if (stockName == null) throw new Failure("ما لقيت ملف السيارة " + carName + suffix + " في اللعبة: ما تنفع كأساس لسيارة جديدة");
+                        Stock st = LoadStock(stockName);
+                        made = Path.Combine(work, "stock" + suffix + ".zft");
+                        Zft.WriteLoose(made, st.Data, st.Rsc);
+                        log.AppendLine("the game car's own file is used for " + carName + suffix);
+                    }
+                    models[suffix] = made;
+                }
+                string where;
+                try { where = NewCars.Install(Game(), Data, modsDirs, listed, newName, asNew, models, tex != null ? sheetFile : null, s => log.AppendLine(s)); }
+                finally { File.WriteAllText(Path.Combine(work, "build.log"), log.ToString(), new UTF8Encoding(false)); }
+                foreach (string mods in modsDirs)
+                {
+                    string dllTarget = Path.Combine(mods, "carloader.dll");
+                    if (!File.Exists(dllTarget) || !File.ReadAllBytes(dllTarget).SequenceEqual(File.ReadAllBytes(dll))) File.Copy(dll, dllTarget, true);
+                }
+                foreach (string mods in modsDirs)
+                {
+                    string info = Path.Combine(mods, "carloader", NewCars.Folder, newName, "car.txt");
+                    if (File.Exists(info)) File.AppendAllText(info, MadeLines(work, ReadJson(jobFile), carName), new UTF8Encoding(false));
+                }
+                // made again on another game car: its name is another, the car it was goes
+                if (Over != null && Over != newName) NewCars.Remove(Game(), Data, modsDirs, new[] { Over });
+                done["installed"] = where; done["new"] = newName; done["hash"] = "0x" + Hashes.Name64(newName).ToString("X16");
+            }
+            else if (install != null)
             {
                 Say(95, archive ? "أركبها داخل ملفات اللعبة" : "أركبها في اللعبة");
                 // The runner's mods folder, whatever the runner is called (Runners.cs); each one, if there are two.
@@ -1129,6 +1361,7 @@ namespace Czft
                         if (File.Exists(old) && !loose.Any(f => Path.GetFileName(f) == Path.GetFileName(old))) File.Delete(old);
                     }
                     foreach (string f in loose) File.Copy(f, Path.Combine(mods, "carloader", Path.GetFileName(f)), true);
+                    if (!archive) File.WriteAllText(Path.Combine(mods, "carloader", carName + ".czft"), MadeLines(work, ReadJson(jobFile), carName), new UTF8Encoding(false));
                     if (archive)
                         File.WriteAllText(Path.Combine(mods, "carloader", GameFiles.Marker), "Czft put cars inside the game's own archive (levels.rpf).\r\n"
                             + "While this file is here carloader.dll makes the game take the changed archive. Czft removes it when it puts the game's own file back.\r\n", new UTF8Encoding(false));

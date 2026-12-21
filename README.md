@@ -76,6 +76,18 @@
 - شكل الموتر وتضرره **نفس الطريقة العادية بالضبط** (نفس الملفات): اللي يتغيّر مكانها بس.
 - إذا تحدّثت اللعبة أو تغيّر `levels.rpf` من برنامج ثاني بعد التركيب، البرنامج ما يلمسه ويقول لك.
 
+### سيارة جديدة جنب سيارات اللعبة
+
+شغّل **«سيارة جديدة»** قبل ما تضغط «حوّل وركّب»، وموترك ينضاف للعبة كسيارة مستقلة باسمها: سيارة اللعبة اللي اخترتها تبقى مثل ما هي، وموترك ياخذ منها المكينة والعجلات والقيادة فقط. تنحط ملفاته في `mods\carloader\new`.
+
+- **تطلّعها من داخل اللعبة:** اضغط `F4` وتطلع قائمة بسياراتك الجديدة بأسمائها، اختار وحدة وتجيك.
+- **أنوارها منها:** لمبات سيارة اللعبة ما تطلع عليها، وأشرطة الـ LED حقت سيارة اللعبة (إذا لها) تنتقل للمبات موترك الخلفية.
+- **«عدّل»** في صفحة «سياراتي المركّبة» يفتح الموتر بنفس إعداداته عشان تغيّر وتركّب من جديد.
+
+**في المعاينة** تقدر قبل التركيب: تشوف سيارة اللعبة لحالها ووش يبقى من قطعها، تحذف أي قطعة منها بضغطة، تسحب النقط الخضراء تعدّل التصادم، تغيّر حجم الموتر، وتنزّل أو ترفع المكينة.
+
+**ملف الصور (ytd):** إذا الموتر من GTA V يسألك البرنامج عن ملف صوره، وتختاره من أي مجلد وبأي اسم. إذا كان جنب الموتر بنفس اسمه ياخذه من نفسه.
+
 ### السيارات المركّبة وحذفها
 
 صفحة **«سياراتي المركّبة»** في أعلى البرنامج: قائمة بكل موتر ركّبه البرنامج في لانشرك. اضغط «احذف» جنب أي موتر، أو «احذف الكل»، وترجع سيارة اللعبة الأصلية مكانها. السيارات اللي داخل ملف اللعبة تنحذف كلها مع بعض (بترجيع الملف الأصلي). اللعبة لازم تكون مسكّرة.
@@ -199,6 +211,18 @@ own files, the way car packs that rewrite the game's files do.
 - The car looks and crashes **exactly as with the usual way** (the same files): only where they are kept changes.
 - If the game is updated, or `levels.rpf` is changed by another program after installing, Czft leaves it alone and
   says so.
+
+### A new car beside the game's cars
+
+Turn on **«سيارة جديدة»** (new car) before you press convert and install, and your model is added to the game as a car of its own, under its own name: the game car you picked stays as it is, and your model takes only its engine, wheels and handling. Its files go to `mods\carloader\new`.
+
+- **Spawn it in the game:** press `F4` for a list of your new cars by name, and pick one.
+- **Its own lamps:** the game car's lamps do not show on it, and the game car's LED strips (when it has them) are moved onto your model's rear lamps.
+- **«عدّل»** (edit) on the installed cars page opens the model again with the settings it was made with.
+
+**In the preview**, before installing, you can: look at the game car alone and at what is left of it, delete any of its parts with a click, drag the green points to change the collision, change the model's size, and lower or raise the engine.
+
+**The pictures file (ytd):** for a GTA V model the program asks for its pictures file, from any folder and under any name. One beside the model with the same name is taken by itself.
 
 ### Installed cars and removing them
 

@@ -226,6 +226,11 @@ namespace Czft
         {
             public List<string> Names; public Dictionary<string, Kind> Kinds = new Dictionary<string, Kind>(); public bool[] Moving; public int Still;
             public Action<string> Log;
+            // What a vertex is made of is a number it carries (slot 24). Some of the game car's numbers are its
+            // lamps' own (red strip, reflector, lamp housing: they are found only at the lamps) and glow with the
+            // lights. A body vertex of the model that stood near a lamp must not carry one: it takes the look of
+            // the nearest vertex of the game car that is plain body.
+            public HashSet<uint> LampLook = new HashSet<uint>(); public int LampLookFixed;
             public Dictionary<int, int> Uses = new Dictionary<int, int>();          // bone -> the game car's vertices on it
             public List<Bone> Bones;
             // The dent grid (slot 33: a cell's number, then the vertex's place in the cell): the cells the bodyshell
@@ -240,6 +245,25 @@ namespace Czft
             // group its vertices of the game car sit in. What was written: vertices in the cage, vertices riding.
             public Cage Cage; public List<int>[] CageCells; public Dictionary<int, int> GroupOf = new Dictionary<int, int>();
             public int InCage, Outside, Riding;
+            // The lamp bones the model's own pieces hang on (Lamps.cs), and how many of its lamp vertices found the
+            // game car's bone for their lamp.
+            public HashSet<string> ModelLamps = new HashSet<string>();
+            public int LampsOn, LampsOff;
+            // The game car's bone for a lamp on the body: the first of the names that carries vertices of the car
+            // and does not open or fall off with a door, the boot or the bonnet. -1: none.
+            public int LampBone(string[] names)
+            {
+                foreach (string n in names)
+                {
+                    int bone = Names.IndexOf(n);
+                    if (bone < 0 || !Uses.ContainsKey(bone)) continue;
+                    bool loose = false;
+                    for (int b = bone, hops = 0; b >= 0 && b < Bones.Count && hops < 12; b = Bones[b].Parent, hops++)
+                        if (IsMoving(b) || Hinge.Hinged.IsMatch(Names[b]) || Names[b].StartsWith("door_") || Names[b].StartsWith("mirror")) { loose = true; break; }
+                    if (!loose) return bone;
+                }
+                return -1;
+            }
             // What hangs on each bone, for moving the hinges (Hinge.cs); null when nobody asks.
             public Panels Panels;
             // The bone that carries the game car's own panel of that name: the bone itself when vertices of the car
@@ -340,6 +364,85 @@ namespace Czft
                     }
                 }
                 int[] bonesNow = p.BonesAny();
+                // A lamp of the model hangs on the game car's bone for that lamp, and takes its look from the game
+                // car's vertices of that lamp, spread over the model's (Lamps.cs).
+                var lampFrom = new Dictionary<int, KeyValuePair<int[], Grid>>();
+                var lampBox = new Dictionary<int, Box3>();
+                for (int k = 0; skin.Contains(20) && bonesNow != null && k < pieces.Count; k++)
+                {
+                    Piece q = pieces[k];
+                    string own = string.IsNullOrEmpty(q.Rigid) ? Lamps.BoneOf(q) : null;
+                    if (own == null) continue;
+                    bool glass = q.Role == "lens";
+                    var box = new Box3();
+                    for (int i = 0; i < q.Verts; i++) box.Add(q.P[i * 3], q.P[i * 3 + 1], q.P[i * 3 + 2]);
+                    if (ctx.Panels != null)
+                    {
+                        Box3 all;
+                        if (!ctx.Panels.Lamp.TryGetValue(own, out all)) ctx.Panels.Lamp[own] = all = new Box3();
+                        all.Add(box);
+                    }
+                    if (q.Role == "trim") continue;          // drawn with its picture: it stays on the body, the lights still go to it
+                    int first = ctx.LampBone(Lamps.Wanted(own, glass)), second = -1;
+                    // a tail lamp that is the brake lamp too
+                    if (!glass && own.StartsWith("taillight_") && !ctx.ModelLamps.Contains("brakelight_" + own.Substring(10)))
+                        second = ctx.LampBone(new[] { "brakelight_" + own.Substring(10) });
+                    // a head lamp that is the high beam too (the game puts the dipped lamp out when the high beam is on)
+                    else if (!glass && (own == "headlight_l" || own == "headlight_r") && !ctx.ModelLamps.Contains("headlight_hi_" + own.Substring(10)))
+                        second = ctx.LampBone(new[] { "headlight_hi_" + own.Substring(10) });
+                    if (first < 0)
+                    {
+                        // no bone of the car for it: it hangs on the body and does not glow for another lamp
+                        if (!glass) for (int i = 0; i < q.Verts; i++) forced[start[k] + i] = ctx.Still;
+                        ctx.LampsOff += q.Verts;
+                        if (ctx.Log != null) ctx.Log("   lamp " + own + ": this car has no bone for it on the body");
+                        continue;
+                    }
+                    if (second == first) second = -1;
+                    int axis = box.Hi[0] - box.Lo[0] >= box.Hi[2] - box.Lo[2] ? 0 : 2;
+                    double mid = (box.Lo[axis] + box.Hi[axis]) / 2;
+                    if (ctx.Log != null) ctx.Log("   lamp " + own + " -> " + ctx.Names[first] + (second >= 0 ? " and " + ctx.Names[second] : ""));
+                    for (int i = 0; i < q.Verts; i++)
+                    {
+                        int v = start[k] + i;
+                        // (the half nearer the middle of the car brakes, the same on both sides)
+                        int bone = second >= 0 && (axis == 0 ? Math.Abs(pts[v * 3]) < Math.Abs(mid) : pts[v * 3 + 2] < mid) ? second : first;
+                        forced[v] = bone; ctx.LampsOn++;
+                        KeyValuePair<int[], Grid> from;
+                        if (!lampFrom.TryGetValue(bone, out from))
+                        {
+                            // the car's vertices of this lamp in this part, else of a lamp of its kind
+                            var idx = new List<int>();
+                            for (int s = 0; s < p.Count; s++) if (bonesNow[s] == bone) idx.Add(s);
+                            if (idx.Count == 0)
+                                for (int s = 0; s < p.Count; s++)
+                                    if (bonesNow[s] >= 0 && bonesNow[s] < ctx.Names.Count && Lamps.Kind(ctx.Names[bonesNow[s]]) == Lamps.Kind(ctx.Names[bone])
+                                        && ctx.Names[bonesNow[s]].EndsWith("_glass") == glass) idx.Add(s);
+                            Grid lg = null; var lb = new Box3();
+                            if (idx.Count > 0)
+                            {
+                                var lp = new double[idx.Count * 3];
+                                for (int s = 0; s < idx.Count; s++)
+                                {
+                                    lp[s * 3] = stock[idx[s] * 3]; lp[s * 3 + 1] = stock[idx[s] * 3 + 1]; lp[s * 3 + 2] = stock[idx[s] * 3 + 2];
+                                    lb.Add(lp[s * 3], lp[s * 3 + 1], lp[s * 3 + 2]);
+                                }
+                                lg = new Grid(lp);
+                            }
+                            lampFrom[bone] = from = new KeyValuePair<int[], Grid>(idx.ToArray(), lg); lampBox[bone] = lb;
+                        }
+                        if (from.Value == null) continue;
+                        Box3 sb = lampBox[bone];
+                        var m = new double[3];
+                        for (int a = 0; a < 3; a++)
+                        {
+                            double wide = box.Hi[a] - box.Lo[a];
+                            double t = wide > 1e-4 ? (pts[v * 3 + a] - box.Lo[a]) / wide : 0.5;
+                            m[a] = sb.Lo[a] + t * (sb.Hi[a] - sb.Lo[a]);
+                        }
+                        near[v] = from.Key[from.Value.Nearest(m[0], m[1], m[2])];
+                    }
+                }
                 if (ctx.BodyCells != null && skin.Contains(20)) { }        // bones and grid places are set together below
                 else if (bonesNow != null && grid != null)
                 {
@@ -375,6 +478,30 @@ namespace Czft
                         Buffer.BlockCopy(old, src * size, b, i * size, size);
                     }
                 raw[kv.Key] = b;
+            }
+            if (ctx != null && ctx.LampLook.Count > 0 && grid != null && p.Slots.ContainsKey(24) && p.Slots[24].Size == 4)
+            {
+                var plain = new List<int>();
+                for (int k = 0; k < p.Count; k++) if (!ctx.LampLook.Contains(BitConverter.ToUInt32(p.Raw[24], k * 4))) plain.Add(k);
+                Grid pgrid = null;
+                var look = new[] { 24, 25, 26, 28, 29, 30, 31 }.Where(p.Slots.ContainsKey).ToArray();
+                for (int k = 0; k < pieces.Count && plain.Count > 0; k++)
+                {
+                    if (Lamps.Glows(pieces[k])) continue;
+                    for (int i = start[k]; i < start[k] + pieces[k].Verts; i++)
+                    {
+                        if (!ctx.LampLook.Contains(BitConverter.ToUInt32(raw[24], i * 4))) continue;
+                        if (pgrid == null)
+                        {
+                            var pp = new double[plain.Count * 3];
+                            for (int j = 0; j < plain.Count; j++) { pp[j * 3] = stock[plain[j] * 3]; pp[j * 3 + 1] = stock[plain[j] * 3 + 1]; pp[j * 3 + 2] = stock[plain[j] * 3 + 2]; }
+                            pgrid = new Grid(pp);
+                        }
+                        int src = plain[pgrid.Nearest(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2])];
+                        foreach (int sl in look) Buffer.BlockCopy(p.Raw[sl], src * p.Slots[sl].Size, raw[sl], i * p.Slots[sl].Size, p.Slots[sl].Size);
+                        ctx.LampLookFixed++;
+                    }
+                }
             }
             if (skin.Contains(20)) foreach (var kv in forced) SetBone(p, raw, kv.Key, kv.Value);
             if (ctx != null && ctx.BodyCells != null && skin.Contains(20))
@@ -445,6 +572,22 @@ namespace Czft
                     }
                 }
             }
+            // A part whose vertices name no bone is the body itself: each takes its place in the bodyshell's group
+            // of cells. (Left with the place of the game car's nearest vertex, the far ends of a longer body held
+            // on to cells in the middle of the car and did not dent.)
+            else if (ctx != null && ctx.Cage != null && !p.Slots.ContainsKey(20) && p.Slots.ContainsKey(33) && p.Slots[33].Size == 8 && ctx.GroupOf.ContainsKey(ctx.Still))
+            {
+                List<int> body = ctx.CageCells[ctx.GroupOf[ctx.Still]];
+                var uvw = new double[3];
+                for (int i = 0; i < total; i++)
+                {
+                    double off;
+                    int cell = ctx.Cage.Best(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2], body, uvw, out off);
+                    if (cell < 0) continue;
+                    Zft.Put64(raw[33], i * 8, Cage.InCell(cell, uvw));
+                    if (off <= Cage.Near) ctx.InCage++; else ctx.Outside++;
+                }
+            }
             // position
             Slot ps = p.Slots[0];
             if (ps.Size == 8 && ps.Fmt == 0x10)
@@ -471,6 +614,64 @@ namespace Czft
             p.Raw = raw; p.Points = pts; p.Tris = tris; p.Count = total; p.Changed = true;
         }
 
+        // A kept part with the engine room pressed under the model's bonnet (Bay.cs).
+        static void PressBay(Part p, BayPlan plan)
+        {
+            double[] pts = Bay.Press(p, plan);
+            if (pts == null) return;
+            Slot ps = p.Slots[0];
+            if (ps.Size == 8 && ps.Fmt == 0x10)
+            {
+                byte[] head;
+                p.Raw[0] = Zft.PackPositions(pts, out head);
+                var h = (byte[])p.Header.Clone();
+                Buffer.BlockCopy(head, 0, h, 0x60, 0x20);
+                p.Header = h;
+            }
+            else if (ps.Size == 12 && ps.Fmt == 6)
+            {
+                var b = new byte[p.Count * 12];
+                for (int i = 0; i < p.Count * 3; i++) Zft.PutF(b, i * 4, pts[i]);
+                p.Raw[0] = b;
+            }
+            else return;
+            p.Points = pts; p.Changed = true;
+        }
+
+        // The far file keeps the game car's shape, and the game draws that file's lamps from near too, over the
+        // nearer files: the game car's lamps would glow on the new body, where the model has none. Its triangles
+        // on lamp bones are taken out (the model's own lamps, in the nearer files, are what glows). Null when the
+        // file has none.
+        static readonly Regex LampBone = new Regex(@"(light|indicator)", RegexOptions.IgnoreCase);
+        public static byte[] NoLamps(byte[] d, int virt, ref byte[] rsc, Action<string> log)
+        {
+            var r = new Res(d, virt);
+            int dr = Zft.Drawable(r);
+            var names = Zft.Bones(r, dr).Select(b => b.Name).ToList();
+            var stock = Zft.AllGeometries(r, dr).Select(g => new KeyValuePair<Geometry, Part>(g, Part.Read(r, g))).ToList();
+            int gone = 0;
+            foreach (var gp in stock)
+            {
+                Part p = gp.Value;
+                int[] bb = p.BonesAny();
+                if (bb == null || p.Tris == null || p.Count == 0) continue;
+                var left = new List<int>(p.Tris.Length);
+                for (int t = 0; t + 2 < p.Tris.Length; t += 3)
+                {
+                    int n = 0;
+                    for (int k = 0; k < 3; k++) { int b = bb[p.Tris[t + k]]; if (b >= 0 && b < names.Count && LampBone.IsMatch(names[b]) && !names[b].StartsWith("interior")) n++; }
+                    if (n == 3) { gone++; continue; }
+                    left.Add(p.Tris[t]); left.Add(p.Tris[t + 1]); left.Add(p.Tris[t + 2]);
+                }
+                if (left.Count == p.Tris.Length) continue;
+                if (left.Count == 0) p.Clear(); else { p.Tris = left.ToArray(); p.Changed = true; }
+            }
+            if (gone == 0) return null;
+            if (log != null) log(" the game car's lamps of this file: " + gone + " triangles taken out");
+            double[] lo, hi;
+            return Zft.Rebuild(d, virt, ref rsc, stock, out lo, out hi);
+        }
+
         // The car file: the game car's own, with the parts the pieces name replaced, the parts in keep left as
         // they are, and the others emptied. Returns the bytes of a loose resource's body and the new location record.
         public static byte[] Build(byte[] d, int virt, ref byte[] rsc, List<Piece> pieces, HashSet<string> keep, List<FlatSpec> flat,
@@ -483,6 +684,7 @@ namespace Czft
             var geoms = Zft.AllGeometries(r, dr);
             var stock = geoms.Select(g => new KeyValuePair<Geometry, Part>(g, Part.Read(r, g))).ToList();
             var ctx = new Ctx { Names = names, Log = log, Bones = Zft.Bones(r, dr), Panels = panels };
+            BayPlan bay = Bay.Plan(stock.Where(gp => gp.Key.Lod == 0).Select(gp => gp.Value), ctx.Bones, pieces);
             foreach (var gp in stock)
             {
                 int[] bb = gp.Value.BonesAny();
@@ -523,6 +725,41 @@ namespace Czft
                 ctx.Moving[i] = moving.IsMatch(names[i]) || (ownBonnet && bonnet.IsMatch(names[i]))
                     || (axleRoots != null && (Zft.UnderAny(ctx.Bones, i, axleRoots[0]) || Zft.UnderAny(ctx.Bones, i, axleRoots[1])));
             ctx.Still = Math.Max(0, names.IndexOf("bodyshell"));
+            {
+                // the numbers found at the lamps only: of the vertices carrying one, most stand within 4 cm of a
+                // vertex on a lamp's bone
+                const double cell = 0.04;
+                var lit = new HashSet<long>();
+                Func<double, double, double, long> key = (x, y, z) => ((long)Math.Floor(x / cell) + 4096) | ((long)Math.Floor(y / cell) + 4096) << 16 | ((long)Math.Floor(z / cell) + 4096) << 32;
+                foreach (var gp in stock)
+                {
+                    Part sp = gp.Value;
+                    int[] bb = sp.BonesAny();
+                    if (bb == null || gp.Key.Lod != 0) continue;
+                    for (int k = 0; k < sp.Count; k++)
+                        if (bb[k] < names.Count && LampBone.IsMatch(names[bb[k]]) && !names[bb[k]].StartsWith("interior"))
+                            for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++)
+                                lit.Add(key(sp.Points[k * 3] + dx * cell, sp.Points[k * 3 + 1] + dy * cell, sp.Points[k * 3 + 2] + dz * cell));
+                }
+                var all = new Dictionary<uint, int>(); var close = new Dictionary<uint, int>();
+                foreach (var gp in stock)
+                {
+                    Part sp = gp.Value;
+                    uint sh = Zft.ShaderHash(r, dr, gp.Key.Shader);
+                    if (gp.Key.Lod != 0 || sp.BonesAny() == null || !sp.Slots.ContainsKey(24) || sp.Slots[24].Size != 4) continue;
+                    if (sh == 0x389206d1 || sh == 0xfa9cc069 || sh == 0x29648098) continue;
+                    for (int k = 0; k < sp.Count; k++)
+                    {
+                        uint v = BitConverter.ToUInt32(sp.Raw[24], k * 4); int n;
+                        all.TryGetValue(v, out n); all[v] = n + 1;
+                        if (!lit.Contains(key(sp.Points[k * 3], sp.Points[k * 3 + 1], sp.Points[k * 3 + 2]))) continue;
+                        close.TryGetValue(v, out n); close[v] = n + 1;
+                    }
+                }
+                foreach (var kv in all) { int n; if (kv.Value >= 40 && close.TryGetValue(kv.Key, out n) && n * 10 >= kv.Value * 6) ctx.LampLook.Add(kv.Key); }
+                if (log != null && ctx.LampLook.Count > 0) log(" the lamps' own looks: " + string.Join(" ", ctx.LampLook.Select(v => (v >> 24).ToString("x")).ToArray()));
+            }
+            foreach (Piece q in pieces) { string lamp = Lamps.BoneOf(q); if (lamp != null && q.Role != "lens") ctx.ModelLamps.Add(lamp); }
             // the dent grid: the bodyshell's cells, and the vertices to take a place in it from
             if (names.IndexOf("bodyshell") >= 0)
             {
@@ -682,6 +919,17 @@ namespace Czft
                         }
                 }
                 else if (!keep.Contains(key)) p.Clear();
+                else
+                {
+                    int[] machinery = Bay.Machinery(p, ctx.Bones);
+                    if (machinery != null)
+                    {
+                        if (log != null) log(string.Format(" kept part {0}: {1} triangles of the game car's body left out", key, (p.Tris.Length - machinery.Length) / 3));
+                        p.Tris = machinery; p.Changed = true;
+                    }
+                    if (machinery != null && machinery.Length == 0) p.Clear();     // all of it was taken out
+                    else PressBay(p, bay);
+                }
             }
             if (tex != null && tex.Parts > 0)
             {
@@ -709,6 +957,7 @@ namespace Czft
                 p.Count = 3;
             }
             if (ctx.Cage != null && log != null) log(string.Format(" crash cage: {0} new vertices in their bone's cells, {1} outside them and bound to the nearest point, {2} ride a bone the cage does not hold", ctx.InCage, ctx.Outside, ctx.Riding));
+            if (log != null && ctx.LampLookFixed > 0) log(" body vertices that had taken a lamp's look: " + ctx.LampLookFixed + " (given the body's)");
             return Zft.Rebuild(d, virt, ref rsc, stock, out boxLo, out boxHi);
         }
     }

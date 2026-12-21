@@ -15,6 +15,7 @@ namespace Czft
     class Solid
     {
         public Color Colour; public double[] P, N; public int[] T;
+        public bool Off;                    // not drawn: a piece of the game car the user took out
 
         public static void Save(string path, List<Solid> all)
         {
@@ -73,6 +74,87 @@ namespace Czft
     class Scene
     {
         public List<Solid> Solids = new List<Solid>();
+        // The collision shape (Collide.cs) and how it shows: 0 not, 1 over the body, 2 alone.
+        public List<Solid> Hit = new List<Solid>(); public int HitMode;
+        // The groups (Bay.Group) of the first solids, which are what stays of the game car, and the hiding of those
+        // the user took out.
+        public List<string> Kept = new List<string>();
+        // The new body's solids start at ModelFrom; NoModel leaves them out, to see what stays of the game car.
+        public int ModelFrom = int.MaxValue; public bool NoModel;
+        // The whole game car as it is, and Whole: the picture shows it in place of the new body and of what stays.
+        public List<Solid> Stock = new List<Solid>(); public bool Whole;
+        bool Shown(int k) { return Whole && Stock.Count > 0 ? k >= Kept.Count && k < ModelFrom : !(NoModel && k >= ModelFrom); }
+        // Edit: the pieces the user took out still show, red and see-through, so a click brings them back.
+        public bool Edit;
+        public Shot Last;                       // the camera of the last picture: to find what a click is on
+        static readonly Color Gone = Color.FromArgb(120, 235, 70, 70);
+
+        // The box of the collision shape's body (the green pieces), or false without one.
+        public bool HitBox(out double[] lo, out double[] hi)
+        {
+            lo = new[] { double.MaxValue, double.MaxValue, double.MaxValue }; hi = new[] { double.MinValue, double.MinValue, double.MinValue };
+            bool any = false;
+            foreach (var s in Hit)
+            {
+                if (s.Colour.G != 220) continue;
+                for (int i = 0; i + 2 < s.P.Length; i += 3)
+                    for (int a = 0; a < 3; a++) { lo[a] = Math.Min(lo[a], s.P[i + a]); hi[a] = Math.Max(hi[a], s.P[i + a]); }
+                any = true;
+            }
+            return any;
+        }
+
+        // The piece of the game car under a point of the last picture (its number among the solids), or -1: nothing
+        // there, or the new body is in front of it.
+        public int Pick(double px, double py)
+        {
+            if (Last == null || HitMode == 2 || (Whole && Stock.Count > 0)) return -1;
+            double[] o, d; Last.Ray(px, py, out o, out d);
+            double best = double.MaxValue; int hit = -1;
+            for (int k = 0; k < Solids.Count && !(NoModel && k >= ModelFrom); k++)
+            {
+                var s = Solids[k]; bool kept = k < Kept.Count;
+                if (s.Off && !(kept && Edit)) continue;
+                if (!kept && s.Colour.A < 255) continue;            // glass does not hide what is behind it
+                double[] P = s.P; int[] T = s.T;
+                for (int t = 0; t + 2 < T.Length; t += 3)
+                {
+                    int a = T[t] * 3, b = T[t + 1] * 3, c = T[t + 2] * 3;
+                    double e1x = P[b] - P[a], e1y = P[b + 1] - P[a + 1], e1z = P[b + 2] - P[a + 2];
+                    double e2x = P[c] - P[a], e2y = P[c + 1] - P[a + 1], e2z = P[c + 2] - P[a + 2];
+                    double hx = d[1] * e2z - d[2] * e2y, hy = d[2] * e2x - d[0] * e2z, hz = d[0] * e2y - d[1] * e2x;
+                    double det = e1x * hx + e1y * hy + e1z * hz;
+                    if (det > -1e-12 && det < 1e-12) continue;
+                    double f = 1 / det, sx = o[0] - P[a], sy = o[1] - P[a + 1], sz = o[2] - P[a + 2];
+                    double u = f * (sx * hx + sy * hy + sz * hz);
+                    if (u < 0 || u > 1) continue;
+                    double qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x;
+                    double v = f * (d[0] * qx + d[1] * qy + d[2] * qz);
+                    if (v < 0 || u + v > 1) continue;
+                    double dist = f * (e2x * qx + e2y * qy + e2z * qz);
+                    if (dist > 0.01 && dist < best) { best = dist; hit = kept ? k : -1; }
+                }
+            }
+            return hit;
+        }
+        public void Hide(HashSet<string> dropped)
+        {
+            for (int k = 0; k < Kept.Count && k < Solids.Count; k++) Solids[k].Off = dropped.Contains(Kept[k]);
+        }
+        // The game car's engine room (Bay.cs): the first solids are what stays of the game car, kept here as they
+        // stand in the game car, and set again with every change of the user's.
+        public BayPlan Bay; public List<KeyValuePair<double, byte[]>> BayParts; public List<double[]> BayFrom;
+
+        public void SetBay(double extra)
+        {
+            if (Bay == null) return;
+            for (int k = 0; k < BayParts.Count && k < Solids.Count; k++)
+            {
+                double[] from = BayFrom[k], to = Solids[k].P; byte[] kinds = BayParts[k].Value;
+                for (int i = 0; i < kinds.Length && i * 3 + 2 < to.Length; i++)
+                    to[i * 3 + 2] = Czft.Bay.Z(Bay, kinds[i], from[i * 3 + 2], BayParts[k].Key, extra, true);
+            }
+        }
         public double[] Lo, Hi;                 // the bulk of the car: what the picture frames
         public double[] BoxLo, BoxHi;           // the game car's own box (what the new body collides as), or null
         public double Ground;
@@ -81,7 +163,7 @@ namespace Czft
 
         // Points of the car's bulk, to frame the picture by what is really there (a box's corners stand far out of a
         // car seen from a corner).
-        double[] fit;
+        public double[] Fit;               // the points the camera holds in the picture; kept from the picture before when only the size changed
         double[] Sample()
         {
             int total = Solids.Sum(s => s.P.Length / 3), step = Math.Max(1, total / 5000);
@@ -108,21 +190,27 @@ namespace Czft
             double[] mid = { (Lo[0] + Hi[0]) / 2, (Lo[1] + Hi[1]) / 2, (Lo[2] + Hi[2]) / 2 };
             double yr = Yaw * Math.PI / 180, pr = Pitch * Math.PI / 180;
             double[] dir = { Math.Cos(yr) * Math.Cos(pr), Math.Sin(yr) * Math.Cos(pr), Math.Sin(pr) };
-            if (fit == null) fit = Sample();
+            if (Fit == null) Fit = Sample();
             for (double d = 2.5; d < 90; d *= 1.02)
             {
                 shot.Look(new[] { mid[0] + dir[0] * d, mid[1] + dir[1] * d, mid[2] + dir[2] * d }, mid);
                 shot.Lens(34);
-                if (shot.Holds(fit, 0.05, 0.1, 0.05)) break;
+                if (shot.Holds(Fit, 0.05, 0.1, 0.05)) break;
             }
             // what is see-through (a colour with alpha: the glass) goes on last, so the cabin shows behind it and the
             // outlines are those of the solid pieces
-            foreach (var s in Solids) if (s.Colour.A == 255) shot.Draw(s.P, s.N, s.T, s.Colour);
+            if (HitMode != 2) for (int k = 0; k < Solids.Count; k++) { var s = Solids[k]; if (Shown(k) && s.Colour.A == 255 && !s.Off) shot.Draw(s.P, s.N, s.T, k < Kept.Count && NoModel ? Color.FromArgb(150, 156, 172) : s.Colour); }
+            if (HitMode != 2 && Whole) foreach (var s in Stock) if (s.Colour.A == 255) shot.Draw(s.P, s.N, s.T, s.Colour);
+            if (HitMode == 2) foreach (var s in Hit) if (s.Colour.A > 100) shot.Draw(s.P, s.N, s.T, Color.FromArgb(255, s.Colour));
             shot.Outline();
             double m = 0.7;
             shot.Draw(new[] { Lo[0] - m, Lo[1] - m, Ground, Hi[0] + m, Lo[1] - m, Ground, Hi[0] + m, Hi[1] + m, Ground, Lo[0] - m, Hi[1] + m, Ground },
                 new double[] { 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1 }, new[] { 0, 1, 2, 0, 2, 3 }, Color.FromArgb(44, 47, 62));
-            foreach (var s in Solids) if (s.Colour.A < 255) shot.Draw(s.P, s.N, s.T, s.Colour);
+            if (HitMode != 2) for (int k = 0; k < Solids.Count; k++) { var s = Solids[k]; if (Shown(k) && s.Colour.A < 255 && !s.Off) shot.Draw(s.P, s.N, s.T, s.Colour); }
+            if (HitMode != 2 && Whole) foreach (var s in Stock) if (s.Colour.A < 255) shot.Draw(s.P, s.N, s.T, s.Colour);
+            if (Edit && HitMode != 2 && !(Whole && Stock.Count > 0)) for (int k = 0; k < Kept.Count && k < Solids.Count; k++) { var s = Solids[k]; if (s.Off) shot.Draw(s.P, s.N, s.T, Gone); }
+            if (HitMode == 1) foreach (var s in Hit) shot.Draw(s.P, s.N, s.T, s.Colour);
+            Last = shot;
             if (lines != null && BoxLo != null)
             {
                 int[][] edges = { new[] { 0, 1 }, new[] { 1, 3 }, new[] { 3, 2 }, new[] { 2, 0 }, new[] { 4, 5 }, new[] { 5, 7 }, new[] { 7, 6 }, new[] { 6, 4 },
@@ -266,6 +354,19 @@ namespace Czft
         public void Draw(Piece p, Color colour) { Draw(p.P, p.N, p.T, colour); }
 
         // Where a point of the scene is in the finished picture; false when it is behind the eye.
+        // The line of sight through a point of the picture (in the picture's own pixels).
+        public void Ray(double px, double py, out double[] from, out double[] dir)
+        {
+            double a = (px * ss - w / 2.0) / zoom, b = (h / 2.0 - py * ss) / zoom;
+            if (ortho)
+            {
+                from = new[] { eye[0] + right[0] * a + up[0] * b, eye[1] + right[1] * a + up[1] * b, eye[2] + right[2] * a + up[2] * b };
+                dir = fwd; return;
+            }
+            from = eye;
+            dir = Unit(new[] { fwd[0] + right[0] * a + up[0] * b, fwd[1] + right[1] * a + up[1] * b, fwd[2] + right[2] * a + up[2] * b });
+        }
+
         public bool Project(double[] p, out PointF at)
         {
             double x = p[0] - eye[0], y = p[1] - eye[1], z = p[2] - eye[2];

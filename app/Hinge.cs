@@ -43,6 +43,8 @@ namespace Czft
     class Panels
     {
         public Dictionary<int, Box3> Stock = new Dictionary<int, Box3>(), Model = new Dictionary<int, Box3>();
+        // the model's lamps, by the lamp bone each hangs on in the model (Lamps.cs)
+        public Dictionary<string, Box3> Lamp = new Dictionary<string, Box3>();
 
         public static void Add(Dictionary<int, Box3> to, int bone, double x, double y, double z)
         {
@@ -141,24 +143,33 @@ namespace Czft
             List<Bone> bones = Zft.Bones(r, dr);
             int n = bones.Count;
             var shift = new double[n][];
+            var placed = new bool[n];           // the bone itself was put at a place (not carried there by the bone over it)
             int rest = r.Ptr(sk + 0x38), inverse = r.Ptr(sk + 0x30);
             foreach (var kv in targets)
             {
                 int h = bones.FindIndex(b => b.Name == kv.Key);
                 if (h < 0 || shift[h] != null) continue;
+                if (kv.Key == Bay.Engine)
+                {
+                    // the engine (Bay.cs) is carried, not re-hung: the bone's place changes and nothing makes up for it, so the bones
+                    // under it and every vertex on them go along
+                    Local(r, dr, rest, bones, h, new[] { kv.Value[0] - bones[h].Pos[0], kv.Value[1] - bones[h].Pos[1], kv.Value[2] - bones[h].Pos[2] }, 1);
+                    continue;
+                }
                 // a door hangs under a bone of its own for sagging, at the same place: the two move as one
                 int root = h;
                 while (bones[root].Parent >= 0 && bones[bones[root].Parent].Name.StartsWith("door_droop") && Dist(bones[bones[root].Parent].Pos, bones[h].Pos) < 1e-3
                        && shift[bones[root].Parent] == null) root = bones[root].Parent;
                 double[] delta = { kv.Value[0] - bones[h].Pos[0], kv.Value[1] - bones[h].Pos[1], kv.Value[2] - bones[h].Pos[2] };
                 for (int b = h; ; b = bones[b].Parent) { shift[b] = delta; if (b == root) break; }
+                placed[root] = true;
                 Local(r, dr, rest, bones, root, delta, 1);
             }
             // a bone straight under a moved one stays where it stands
             for (int b = 0; b < n; b++)
             {
                 int par = bones[b].Parent;
-                if (par >= 0 && shift[par] != null && shift[b] == null) Local(r, dr, rest, bones, b, shift[par], -1);
+                if (par >= 0 && shift[par] != null && (shift[b] == null || placed[b])) Local(r, dr, rest, bones, b, shift[par], -1);
             }
             if (shift.All(s => s == null)) return;
             // the inverse of where each moved bone stands: the turn stays, the place takes the shift
