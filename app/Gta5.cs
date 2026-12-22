@@ -612,6 +612,9 @@ namespace Czft
                         piece.Texture = sh[1];
                         if (uvs) piece.UV = UV.ToArray();
                         // what moves with a door, the bonnet or the boot: the bone itself or one above it
+                        // (a door's window is its own: the game winds it down by its bone)
+                        if (Fitting.Window.IsMatch(bone)) piece.Rigid = "bone:" + bone;
+                        else
                         for (int up = kv.Key, hops = 0; up >= 0 && up < names.Count && hops < 8; up = parents[up], hops++)
                             if (MovingBone.IsMatch(names[up])) { piece.Rigid = "bone:" + names[up]; break; }
                         if (piece.N != null) CarModel.Normalise(piece.N);

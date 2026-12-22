@@ -76,6 +76,17 @@ namespace Czft
                         if (double.TryParse(w[a], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v)) Collide.Extra[a] = Math.Max(-0.6, Math.Min(0.6, v / 100));
                     }
                 }
+                // --plate <x,y,z of the front plate, x,y,z of the rear one, in cm>: the user's own shift of the number plates
+                int px = Array.IndexOf(argv, "--plate");
+                if (px >= 0 && px + 1 < argv.Length)
+                {
+                    string[] w = argv[px + 1].Split(',');
+                    for (int a = 0; a < 6 && a < w.Length; a++)
+                    {
+                        double v;
+                        if (double.TryParse(w[a], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v)) PlateExtra[a] = Math.Max(-1.5, Math.Min(1.5, v / 100));
+                    }
+                }
                 // --drop <a,b,...>: groups of the game car's kept pieces the user took out (Bay.Group)
                 int dx = Array.IndexOf(argv, "--drop");
                 if (dx >= 0 && dx + 1 < argv.Length) Bay.Dropped = new HashSet<string>(argv[dx + 1].ToLowerInvariant().Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries));
@@ -109,7 +120,7 @@ namespace Czft
                     int ov = Array.IndexOf(argv, "--over");
                     if (ov >= 0 && ov + 1 < argv.Length) Over = argv[ov + 1].ToLowerInvariant();
                     // what the car was made with, kept beside it so the window can open it again as it was
-                    foreach (string key in new[] { "--collide", "--drop", "--engine-drop" })
+                    foreach (string key in new[] { "--collide", "--drop", "--engine-drop", "--plate" })
                     {
                         int at = Array.IndexOf(argv, key);
                         if (at >= 0 && at + 1 < argv.Length) Made[key.Substring(2)] = argv[at + 1];
@@ -249,6 +260,8 @@ namespace Czft
             }
             return name;
         }
+
+        public static readonly double[] PlateExtra = new double[6];
 
         internal static Stock LoadStock(string name)
         {
@@ -455,9 +468,9 @@ namespace Czft
 
         static readonly Dictionary<string, Color> RoleColour = new Dictionary<string, Color> {
             { "paint", Color.FromArgb(226, 88, 34) }, { "paintdoor", Color.FromArgb(226, 88, 34) }, { "trim", Color.FromArgb(52, 53, 60) },
-            { "glass", Color.FromArgb(150, 150, 215, 250) }, { "lens", Color.FromArgb(255, 242, 77) }, { "lightinner", Color.FromArgb(245, 245, 245) },
-            { "emissive", Color.FromArgb(255, 51, 51) }, { "seats", Color.FromArgb(128, 77, 153) }, { "interior", Color.FromArgb(217, 191, 115) }, { "decal", Color.FromArgb(235, 235, 240) },
-            { "doorinner", Color.FromArgb(217, 191, 115) } };
+            { "glass", Color.FromArgb(130, 120, 160, 190) }, { "lens", Color.FromArgb(236, 238, 242) }, { "lightinner", Color.FromArgb(245, 245, 245) },
+            { "emissive", Color.FromArgb(214, 48, 48) }, { "seats", Color.FromArgb(70, 66, 74) }, { "interior", Color.FromArgb(92, 88, 92) }, { "decal", Color.FromArgb(235, 235, 240) },
+            { "doorinner", Color.FromArgb(92, 88, 92) } };
 
         // Two ways to put a model on a game car. The usual one keeps the model's own size and moves the game car's
         // wheels to the model's axles (the wheels' bones in the car's files). When the game car's skeleton is not
@@ -517,8 +530,19 @@ namespace Czft
             }
             double zone = m.Radius * s * 1.15;
             var pieces = new List<Piece>();
+            // where the model has its number plates (the largest plate piece at each end): the game hangs its own
+            // plate on a bone of the car, which goes there
+            var plates = new Dictionary<string, double[]>(); var plateSize = new Dictionary<string, int>();
             foreach (var p in model.Pieces)
             {
+                if (p.Role == "drop" && p.Verts > 0 && Regex.IsMatch(p.Material ?? "", "licenseplate"))
+                {
+                    double px, py, pz; p.Centre(out px, out py, out pz);
+                    string end = py > 0 ? "plate_f" : "plate_r"; int had;
+                    if (!plateSize.TryGetValue(end, out had) || p.Tris > had) { plateSize[end] = p.Tris; plates[end] = new[] { Math.Round(px, 3), Math.Round(py, 3), Math.Round(pz, 3) }; }
+                    // (a front plate sits on the car's middle line: a piece that holds more than the plate does not say where)
+                    if (plates.ContainsKey("plate_f") && Math.Abs(plates["plate_f"][0]) > 0.25) plates["plate_f"][0] = 0;
+                }
                 if (p.Role == "wheel" || p.Role == "drop" || !roles.ContainsKey(p.Role) || p.Tris == 0) continue;
                 if (zone > 0)
                 {
@@ -545,12 +569,16 @@ namespace Czft
                 // A rear lamp of a GTA V model is a flat face with the lamp's picture on it and no red glass over it:
                 // in the game car's light material it would be a grey face. It is drawn with its picture, and the
                 // lights of that lamp still start from it.
+                LampSheet = !(roles.ContainsKey("emissive") && roles.ContainsKey("lightinner") && roles["emissive"] != null && roles["emissive"] != roles["lightinner"]);
+                bool glowPart = roles.ContainsKey("emissive") && roles.ContainsKey("lightinner") && roles["emissive"] != null && roles["emissive"] != roles["lightinner"];
                 foreach (var p in pieces.Where(q => q.Role == "lightinner"))
                 {
                     string n = p.Name ?? ""; int dot = n.IndexOf('.'); if (dot >= 0) n = n.Substring(0, dot);
                     string kind = Lamps.Kind(n);
                     bool rear = kind == "stop" || kind == "rev" || (kind == "ind" && (n.EndsWith("_lr") || n.EndsWith("_rr")));
-                    if (rear && p.UV != null && model.Pictures.ContainsKey(p.Texture ?? "")) p.Role = "trim";
+                    // (a game car with no glowing-picture part: the face stays a lamp, and the lamp part itself takes the
+                    // model's pictures, LampSheet)
+                    if (rear && glowPart && p.UV != null && model.Pictures.ContainsKey(p.Texture ?? "")) p.Role = "emissive";
                 }
                 int room = (int)(Caps["lightinner"] * scale), held = 0;
                 foreach (var p in pieces.Where(q => q.Role == "lightinner").OrderBy(q => q.Tris).ToList())
@@ -560,6 +588,27 @@ namespace Czft
                     if (p.UV != null && model.Pictures.ContainsKey(p.Texture ?? "")) p.Role = "trim";
                     else if (!extra) held += p.Tris;
                 }
+                // A sheet of glass laid over a lamp (the lamp's cover in a GTA V model, part of its window glass) would
+                // be drawn as a window: dark, and over the lamp's picture and its glow. It is left out; the lamp's own
+                // face shows.
+                var lampBoxes = new List<double[]>();
+                foreach (var p in pieces.Where(q => q.Role == "lightinner" || q.Role == "emissive"))
+                {
+                    var bx = new[] { 1e9, 1e9, 1e9, -1e9, -1e9, -1e9 };
+                    for (int i = 0; i < p.Verts; i++) for (int a3 = 0; a3 < 3; a3++) { bx[a3] = Math.Min(bx[a3], p.P[i * 3 + a3] - 0.06); bx[3 + a3] = Math.Max(bx[3 + a3], p.P[i * 3 + a3] + 0.06); }
+                    // (one lamp, not a piece that holds the lamps of both sides or all round the car)
+                    if (p.Verts > 0 && bx[3] - bx[0] < 0.9 && bx[4] - bx[1] < 0.9 && bx[5] - bx[2] < 0.9) lampBoxes.Add(bx);
+                }
+                int covers = pieces.RemoveAll(p =>
+                {
+                    if (p.Role != "glass" || p.Rigid != null || p.Verts == 0) return false;
+                    int inside = 0;
+                    for (int i = 0; i < p.Verts; i++)
+                        if (lampBoxes.Any(bx => p.P[i * 3] >= bx[0] && p.P[i * 3] <= bx[3] && p.P[i * 3 + 1] >= bx[1] && p.P[i * 3 + 1] <= bx[4] && p.P[i * 3 + 2] >= bx[2] && p.P[i * 3 + 2] <= bx[5])) inside++;
+                    if (inside >= 0.7 * p.Verts && !quiet) Console.Error.WriteLine("lamp cover: " + p.Name + " " + p.Tris);
+                    return inside >= 0.7 * p.Verts;
+                });
+                if (covers > 0 && !quiet) Console.Error.WriteLine("lamp covers left out: " + covers);
             }
             if (!quiet) Say(36, "أنقل صور الموتر");
             bool pictures = Pictures(work, model, pieces);
@@ -596,6 +645,11 @@ namespace Czft
                 { "car", carName }, { "name", name }, { "wheelbase", car.Wb }, { "track", car.Track }, { "front_axle_y", car.FrontY }, { "axle_z", car.AxleZ },
                 { "box", new[] { car.Lo, car.Hi } }, { "roles", roles }, { "keep", keep }, { "budget", budget }, { "flip", flip }, { "scale", scale }, { "stretch", stretch }, { "size", Size } };
             if (stockAxles != null) job["axles"] = new[] { frontY, rearY, frontHalf, rearHalf };
+            // (a car that hangs a plate at an end and a model with none there: the plate starts where the game car's is)
+            foreach (Bone pb in Zft.Bones(stock.Res, stock.Drawable))
+                if ((pb.Name == "plate_f" || pb.Name == "plate_r") && !plates.ContainsKey(pb.Name)) plates[pb.Name] = new[] { Math.Round(pb.Pos[0], 3), Math.Round(pb.Pos[1], 3), Math.Round(pb.Pos[2], 3) };
+                else if (pb.Name == "plate_f" || pb.Name == "plate_r") job[pb.Name + "_own"] = true;
+            foreach (var kv in plates) job[kv.Key] = kv.Value;
             // where the model's own hinges are, now that it stands on the game car (Hinge.cs)
             if (model.Bones != null)
             {
@@ -696,7 +750,11 @@ namespace Czft
             int modelFrom = solids.Count;                           // the new body's solids come last
             foreach (var p in pieces)
                 solids.Add(new Solid { Colour = p.Fault ? Color.FromArgb(240, 70, 70) : RoleColour.ContainsKey(p.Role) ? RoleColour[p.Role] : Color.FromArgb(77, 230, 77),
-                    P = p.P, N = p.N ?? Normals.OfFaces(p.P, p.T), T = p.T });
+                    P = p.P, N = p.N ?? Normals.OfFaces(p.P, p.T), T = p.T,
+                    // the window draws it with its own picture, and the painted pieces in the colour picked there
+                    UV = p.Fault || p.UV == null || p.OnSheet || p.Image < 0 ? null : p.UV.Select(v => (float)v).ToArray(), Tex = p.Fault ? -1 : p.Image,
+                    Kind = p.Fault ? (byte)0 : p.Role == "paint" || p.Role == "paintdoor" ? Solid.Paint : p.Role == "glass" ? Solid.Glass
+                        : p.Role == "lens" || p.Role == "lightinner" || p.Role == "emissive" ? Solid.Lamp : p.Role == "decal" ? Solid.Holes : (byte)0 });
             // the picture frames the bulk of the car: a thin aerial does not make it small
             double[] lo = new double[3], hi = new double[3];
             for (int a = 0; a < 3; a++)
@@ -779,7 +837,7 @@ namespace Czft
             {
                 if (string.IsNullOrEmpty(p.Rigid)) continue;
                 string name = p.Rigid.StartsWith("bone:") ? p.Rigid.Substring(5) : p.Rigid;
-                bool ok = p.Rigid.StartsWith("bone:") ? carried(name)
+                bool ok = p.Rigid.StartsWith("bone:") ? carried(name) || (Fitting.Window.IsMatch(name) && carried(Fitting.DoorOf(name)))
                     : name == "door" ? bones.Any(x => Regex.IsMatch(x.Name, @"^door_[dp]side_[fr]$") && carried(x.Name)) : carried(name) || carried(name + "_mesh");
                 if (ok) continue;
                 p.Fault = true;
@@ -853,7 +911,11 @@ namespace Czft
         // ---- The model's own pictures ----------------------------------------------------------------------------
         // The roles drawn with the model's own pictures: all but the paint (it takes the garage's colour), the glass
         // and the lights (they keep the game's own materials).
-        static readonly HashSet<string> Pictured = new HashSet<string> { "trim", "interior", "seats", "doorinner" };
+        static readonly HashSet<string> PicturedRoles = new HashSet<string> { "trim", "interior", "seats", "doorinner", "emissive" };
+        // The game car's lamp part is drawn with the model's pictures too (set when the model is fitted): its lamp
+        // faces then show the model's lamps and light up by the game's own lamp material.
+        static bool LampSheet;
+        static class Pictured { public static bool Contains(string role) { return PicturedRoles.Contains(role) || (LampSheet && role == "lightinner"); } }
 
         // Gives every piece of those roles the number of the picture it draws with, and puts the pictures in the work
         // folder (tex\<number>.pic). A piece with no picture to read gets a small one of one colour: its texture's
@@ -1250,6 +1312,24 @@ namespace Czft
                     {
                         hinges[Bay.Engine] = new[] { engine.Pos[0], engine.Pos[1], engine.Pos[2] + Bay.Drop(bay, Bay.Extra) };
                         log.AppendLine(string.Format(" engine: {0:0.000} m lower ({1:0.000} for the model's bonnet, {2:0.000} asked for)", -Bay.Drop(bay, Bay.Extra), -bay.Auto, Bay.Extra));
+                    }
+                    // the number plates: at the model's own plates, plus what the user asked for
+                    for (int e = 0; hinges != null && e < 2; e++)
+                    {
+                        string pn = e == 0 ? "plate_f" : "plate_r";
+                        Bone pb = stockBones.FirstOrDefault(x => x.Name == pn);
+                        bool asked = PlateExtra[e * 3] != 0 || PlateExtra[e * 3 + 1] != 0 || PlateExtra[e * 3 + 2] != 0;
+                        if (pb == null || !job.ContainsKey(pn) || (!job.ContainsKey(pn + "_own") && !asked)) continue;
+                        double[] at = job.ContainsKey(pn) ? Seq(job[pn]).Select(Num).ToArray() : pb.Pos;
+                        hinges[pn] = new[] { at[0] + PlateExtra[e * 3], at[1] + PlateExtra[e * 3 + 1], at[2] + PlateExtra[e * 3 + 2] };
+                        log.AppendLine(string.Format(" plate {0}: {1:0.000} {2:0.000} {3:0.000} -> {4:0.000} {5:0.000} {6:0.000}", pn, pb.Pos[0], pb.Pos[1], pb.Pos[2], hinges[pn][0], hinges[pn][1], hinges[pn][2]));
+                        // the lamps that light the plate go with it (left behind they glow as white dots on the bodywork)
+                        var by = new[] { hinges[pn][0] - pb.Pos[0], hinges[pn][1] - pb.Pos[1], hinges[pn][2] - pb.Pos[2] };
+                        foreach (Bone lb in stockBones.Where(x => x.Name.StartsWith("platelight") && (x.Pos[1] > 0) == (pb.Pos[1] > 0)))
+                        {
+                            hinges[lb.Name] = new[] { lb.Pos[0] + by[0], lb.Pos[1] + by[1], lb.Pos[2] + by[2] };
+                            if (!lb.Name.EndsWith("_glass")) Lamps.Plan.PlateLamps.Add(new[] { lb.Pos[0], lb.Pos[1], lb.Pos[2], by[0], by[1], by[2] });
+                        }
                     }
                     Hinge.Apply(data, stock.Virt, hinges, line => log.AppendLine(line));
                     Collide.Apply(data, stock.Virt, Collide.Plan, line => log.AppendLine(line));

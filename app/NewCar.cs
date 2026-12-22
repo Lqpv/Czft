@@ -509,6 +509,7 @@ namespace Czft
                 // with every car that is installed or taken out
                 byte[] leds = Lamps.Strips(new Psin(GroupMap(game, dataDir, donor.Group)).Leds(Hashes.Name64(donor.Name)));
                 if (leds != null && leds.Length > 0) File.WriteAllBytes(Path.Combine(dir, LedFile), leds);
+                else if (File.Exists(Path.Combine(dir, LedFile))) File.Delete(Path.Combine(dir, LedFile));
                 File.WriteAllText(Path.Combine(dir, "car.txt"), "group=" + donor.Group + "\r\ndonor=" + donor.Name + "\r\ntitle=" + (title ?? "").Replace("\r", " ").Replace("\n", " ") + "\r\n", new UTF8Encoding(false));
                 Tables(game, dataDir, mods);
                 log("new car " + name + " (from " + donor.Name + ", " + donor.Group + ") in " + dir);

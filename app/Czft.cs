@@ -72,12 +72,14 @@ namespace Czft
         }
     }
 
-    class App : Form
+    partial class App : Form
     {
-        public const string AppVersion = "1.6.0";
+        public const string AppVersion = "1.7.0";
         const string Repo = "Lqpv/Czft";
         const string Name_ = "Czft";
-        const float W = 1000, H = 640;
+        const float W = 1280, H = 760;
+        // The older pages are laid out 1000 wide: they are drawn in the middle of the window.
+        static float mw = W, ox, oy;
 
         static readonly string AppDir = Path.GetDirectoryName(Application.ExecutablePath);
         static string DataDir = Path.Combine(AppDir, "data");
@@ -93,8 +95,11 @@ namespace Czft
         int[] hitBy = new int[4];           // the user's own changes to the collision shape, cm: front, rear, width, height
         HashSet<string> drops = new HashSet<string>();     // groups of the game car's pieces the user took out
         int dropPage;
-        bool big;                           // the picture over the whole page
         int grip = -1, gripFrom;            // the collision shape's handle the mouse holds (front, rear, width, height), and its value at the grab
+        // the number plates (front, rear): where each starts (the model's own plate, else the game car's), the user's
+        // shift in cm, the one the mouse holds, and where they were last drawn
+        double[][] plateBase = new double[2][]; int[] plateBy = new int[6]; int plateGrip = -1; int[] plateFrom; PointF[] plateDots = new PointF[2];
+        PointF[] plateWays = new PointF[3];
         PointF gripAt, gripWay;             // where the mouse took it, and a metre of its way in the picture
         int[] hitShown = new int[4];        // the values the collision picture on screen was made with
         bool hitWaits;                      // a newer value waits for the engine to be free
@@ -176,6 +181,9 @@ namespace Czft
             Text = Name_ + " " + AppVersion + " - By Lqpv";
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             using (var g = CreateGraphics()) scale = g.DpiX / 96f;
+            // a small screen: the whole window, smaller
+            var area = Screen.PrimaryScreen.WorkingArea;
+            scale = Math.Min(scale, Math.Min(area.Width * 0.98f / W, area.Height * 0.97f / H));
             ClientSize = new Size((int)(W * scale), (int)(H * scale));
             anim.Tick += delegate { spin = (spin + 0.012f) % 1f; Invalidate(); };
 
@@ -222,7 +230,7 @@ namespace Czft
             return f;
         }
 
-        static RectangleF M(float x, float y, float w, float h) { return new RectangleF(W - x - w, y, w, h); }
+        static RectangleF M(float x, float y, float w, float h) { return new RectangleF(ox + mw - x - w, oy + y, w, h); }
 
         static GraphicsPath Round(RectangleF r, float rad)
         {
@@ -316,13 +324,12 @@ namespace Czft
             g.ScaleTransform(scale, scale);
             hots.Clear();
             DrawBackground(g);
-            if (page == 1) DrawInstalled(g);
-            else if (page == 2) DrawManual(g);
+            if (page == 0) DrawEditor(g);
             else
             {
-                // the big picture takes the whole page: the rest is not drawn, so nothing under it can be pressed
-                if (!(big && model != null)) { DrawModelCard(g); DrawCarList(g); DrawSwitches(g); DrawMainButton(g); }
-                DrawPreview(g);
+                mw = 1000; ox = (W - 1000) / 2; oy = 56;
+                if (page == 1) DrawInstalled(g); else DrawManual(g);
+                mw = W; ox = 0; oy = 0;
             }
             DrawTopBar(g);
             DrawFooter(g);
@@ -352,7 +359,7 @@ namespace Czft
 
             // the two pages
             if (!instLoaded) LoadInstalled();
-            Tab(g, "tab0", M(212, 14, 94, 32), "تحويل موتر", page == 0, () => { page = 0; });
+            Tab(g, "tab0", M(212, 14, 94, 32), "المحرر", page == 0, () => { page = 0; });
             Tab(g, "tab1", M(310, 14, 142, 32), installed.Count > 0 ? "سياراتي المركّبة  " + installed.Count : "سياراتي المركّبة", page == 1,
                 () => { if (!busy) { page = 1; instScroll = 0; instNote = ""; LoadInstalled(); } });
             Tab(g, "tab2", M(456, 14, 92, 32), "مود مانويل", page == 2, () => { if (!busy) page = 2; });
@@ -360,24 +367,24 @@ namespace Czft
 
             Color dot; string pill; Action act;
             Pill(out dot, out pill, out act);
-            var pr = M(668, 15, 152, 30);
+            var pr = M(948, 15, 152, 30);
             Fill(g, pr, 15, Hov("pill") ? A(190, 30, 26, 44) : A(150, 0, 0, 0));
             Border(g, pr, 15, A(act != null ? 80 : 30, 255, 255, 255));
             using (var b = new SolidBrush(dot)) g.FillEllipse(b, pr.Right - 22, pr.Y + 11, 8, 8);
             Txt(g, pill, F(13, true), Color.White, new RectangleF(pr.X + 8, pr.Y, pr.Width - 36, pr.Height), 0);
             if (act != null) AddHot("pill", pr, act);
 
-            var sr = M(832, 13, 34, 34);
+            var sr = M(1112, 13, 34, 34);
             if (Hov("settings")) Fill(g, sr, 8, A(30, 255, 255, 255));
             DrawGear(g, sr);
             AddHot("settings", sr, ShowSettings);
 
-            var mr = M(874, 13, 34, 34);
+            var mr = M(1154, 13, 34, 34);
             if (Hov("min")) Fill(g, mr, 8, A(30, 255, 255, 255));
             using (var pen = new Pen(A(220, 255, 255, 255), 1.4f)) g.DrawLine(pen, mr.X + 11, mr.Y + 17, mr.X + 23, mr.Y + 17);
             AddHot("min", mr, () => { WindowState = FormWindowState.Minimized; });
 
-            var cr = M(916, 13, 34, 34);
+            var cr = M(1196, 13, 34, 34);
             if (Hov("close")) Fill(g, cr, 8, Color.FromArgb(196, 43, 28));
             using (var pen = new Pen(A(230, 255, 255, 255), 1.4f))
             {
@@ -413,44 +420,16 @@ namespace Czft
 
         void DrawFooter(Graphics g)
         {
-            using (var b = new SolidBrush(A(215, 9, 8, 13))) g.FillRectangle(b, 0, 612, W, 28);
-            var lr = M(20, 612, 640, 28);
+            using (var b = new SolidBrush(A(215, 9, 8, 13))) g.FillRectangle(b, 0, H - 28, W, 28);
+            var lr = M(20, H - 28, 640, 28);
             var fc = Hov("bin") ? Color.White : A(150, 255, 255, 255);
-            Txt(g, "مجلد اللعبة:", F(12, true), fc, M(20, 612, 84, 28), 0);
-            if (bin == "") Txt(g, "ما انحدد، اضغط هنا", F(12, false), Amber, M(104, 612, 556, 28), 0);
-            else Txt(g, bin, F(12, false), fc, M(104, 612, 556, 28), 0, false, true);
+            Txt(g, "مجلد اللعبة:", F(12, true), fc, M(20, H - 28, 84, 28), 0);
+            if (bin == "") Txt(g, "ما انحدد، اضغط هنا", F(12, false), Amber, M(104, H - 28, 556, 28), 0);
+            else Txt(g, bin, F(12, false), fc, M(104, H - 28, 556, 28), 0, false, true);
             AddHot("bin", lr, BrowseBin);
-            var gr = M(700, 612, 280, 28);
+            var gr = M(W - 300, H - 28, 280, 28);
             Txt(g, "Czft v" + AppVersion + "  ·  By Lqpv  ·  GitHub", F(12, false), Hov("github") ? Color.White : A(150, 255, 255, 255), gr, 2, false, true);
             AddHot("github", gr, () => { try { Process.Start("https://github.com/" + Repo); } catch { } });
-        }
-
-        void Step(Graphics g, float x, float y, string n, string text)
-        {
-            var c = M(x, y, 22, 22);
-            Grad(g, c, 11, Violet, Pink, 45f);
-            Txt(g, n, F(12, true), Color.White, c, 1, false, true);
-            Txt(g, text, F(14, true), Color.White, M(x + 30, y - 2, 300, 26));
-        }
-
-        void DrawModelCard(Graphics g)
-        {
-            Step(g, 24, 72, "1", "الموتر");
-            var r = M(24, 98, 344, 62);
-            bool hot = Hov("model");
-            Fill(g, r, 12, hot ? A(235, 36, 33, 54) : A(215, 24, 22, 36));
-            Border(g, r, 12, model == null ? A(hot ? 150 : 90, 255, 255, 255) : A(hot ? 60 : 28, 255, 255, 255), 1.2f, model == null);
-            if (model == null)
-            {
-                Txt(g, "اسحب ملف الموتر هنا، أو اضغط وتختاره", F(15, true), Color.White, M(40, 104, 312, 28), 1);
-                Txt(g, "glb  ·  gltf  ·  obj  ·  yft  ·  dlc.rpf", F(12, false), A(160, 255, 255, 255), M(40, 132, 312, 22), 1, false, true);
-            }
-            else
-            {
-                Txt(g, Path.GetFileName(model), F(15, true), Color.White, M(40, 104, 312, 26), 0, false, true);
-                Txt(g, hot ? "اضغط أو اسحب ملف ثاني عشان تغيّره" : measures == "" ? "..." : measures, F(12, false), hot ? A(170, 255, 255, 255) : Amber, M(40, 132, 312, 22));
-            }
-            AddHot("model", r, () => { if (!busy) PickModel(); });
         }
 
         const int Rows = 9;
@@ -464,52 +443,6 @@ namespace Czft
             using (var b = new SolidBrush(c)) g.FillEllipse(b, r);
         }
 
-        void DrawCarList(Graphics g)
-        {
-            Step(g, 24, 170, "2", "السيارة اللي يركب مكانها");
-            Txt(g, find == "" ? "الأخضر أنسب  ·  اكتب للبحث" : "بحث: " + find, F(12, false), find == "" ? A(150, 255, 255, 255) : Amber, M(190, 170, 178, 22), 2, false, false);
-            var box = M(24, ListTop, 344, Rows * RowH + 12);
-            Fill(g, box, 12, A(215, 24, 22, 36));
-            Border(g, box, 12, A(28, 255, 255, 255));
-            if (cars.Count == 0)
-            {
-                Txt(g, model == null ? "تطلع هنا السيارات بعد ما تحط الموتر" : busy ? "أقيس الموتر..." : "-", F(13, false), A(150, 255, 255, 255), box, 1);
-                return;
-            }
-            List<int> shown = Listed();
-            if (shown.Count == 0)
-            {
-                Txt(g, "ما في سيارة بهالاسم (Esc يمسح البحث)", F(13, false), A(150, 255, 255, 255), box, 1);
-                return;
-            }
-            scroll = Math.Max(0, Math.Min(scroll, shown.Count - Rows));
-            for (int i = 0; i < Rows && scroll + i < shown.Count; i++)
-            {
-                int k = shown[scroll + i];
-                var c = cars[k];
-                var r = M(30, ListTop + 6 + i * RowH, 332, RowH - 2);
-                string id = "car" + k;
-                if (k == selected) Grad(g, r, 8, A(215, 255, 150, 80), A(215, 255, 61, 129), 0f);
-                else if (Hov(id)) Fill(g, r, 8, A(30, 255, 255, 255));
-                string level = c.ContainsKey("level") ? (string)c["level"] : "good", why = c.ContainsKey("why") ? (string)c["why"] : "";
-                Color lc = LevelColour(level);
-                var dot = M(40, r.Y + (r.Height - 9) / 2, 9, 9);
-                if (k == selected) Dot(g, new RectangleF(dot.X - 2, dot.Y - 2, 13, 13), A(210, 20, 18, 28));
-                Dot(g, dot, lc);
-                Txt(g, (string)c["name"], F(14, k == selected), Color.White, M(58, r.Y, 136, r.Height), 0, false, true);
-                string info = level == "good" ? "تناسب" : level == "warn" ? "ملاحظة: " + why : "ما تناسب: " + why;
-                Txt(g, info, F(12, false), k == selected ? Color.White : level == "good" ? A(200, 90, 220, 120) : level == "warn" ? A(215, 255, 190, 70) : A(215, 244, 96, 96), M(196, r.Y, 160, r.Height), 2);
-                int pick = k;
-                AddHot(id, r, () => { if (!busy && pick != selected) { selected = pick; engineDrop = 0; hitBy = new int[4]; drops.Clear(); dropPage = 0; Prep(); } });
-            }
-            if (shown.Count > Rows)
-            {
-                float track = Rows * RowH, thumb = track * Rows / shown.Count, top = ListTop + 6 + (track - thumb) * scroll / (shown.Count - Rows);
-                Fill(g, M(362, ListTop + 6, 3, track), 1.5f, A(25, 255, 255, 255));
-                Fill(g, M(362, top, 3, thumb), 1.5f, A(120, 255, 255, 255));
-            }
-        }
-
         // The cars the list shows: all of them, or those whose name has what was typed.
         List<int> Listed()
         {
@@ -517,42 +450,6 @@ namespace Czft
             for (int i = 0; i < cars.Count; i++)
                 if (find == "" || ((string)cars[i]["name"]).IndexOf(find, StringComparison.OrdinalIgnoreCase) >= 0) l.Add(i);
             return l;
-        }
-
-        // Typing searches the car list (by the key, whatever the keyboard's language); Backspace and Esc take it back.
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            base.OnKeyDown(e);
-            if (page != 0 || cars.Count == 0 || e.Control || e.Alt) return;
-            if (e.KeyCode >= Keys.A && e.KeyCode <= Keys.Z) find += (char)('a' + (e.KeyCode - Keys.A));
-            else if (e.KeyCode >= Keys.D0 && e.KeyCode <= Keys.D9) find += (char)('0' + (e.KeyCode - Keys.D0));
-            else if (e.KeyCode >= Keys.NumPad0 && e.KeyCode <= Keys.NumPad9) find += (char)('0' + (e.KeyCode - Keys.NumPad0));
-            else if (e.KeyCode == Keys.Back && find.Length > 0) find = find.Substring(0, find.Length - 1);
-            else if (e.KeyCode == Keys.Escape && find != "") find = "";
-            else return;
-            if (find.Length > 20) find = find.Substring(0, 20);
-            scroll = 0;
-            Invalidate();
-        }
-
-        void Switch(Graphics g, string id, float y, string text, string sub, bool on, Action toggle)
-        {
-            var r = M(24, y, 344, 30);
-            var t = M(24, y + 5, 40, 20);
-            if (on) Grad(g, t, 10, Violet, Pink, 0f); else Fill(g, t, 10, A(60, 255, 255, 255));
-            float kx = on ? t.X + 2 : t.Right - 18;
-            using (var b = new SolidBrush(Color.White)) g.FillEllipse(b, kx, t.Y + 2, 16, 16);
-            Txt(g, text, F(14, false), Hov(id) ? Color.White : A(225, 255, 255, 255), M(74, y, 160, 30));
-            if (sub != null) Txt(g, sub, F(11, false), A(140, 255, 255, 255), M(234, y, 134, 30), 2);
-            AddHot(id, r, toggle);
-        }
-
-        void DrawSwitches(Graphics g)
-        {
-            // one switch; the second way of installing (inside the game's own file) is in the settings
-            Switch(g, "install", 456, "ركّبها في اللعبة على طول", archive && install && !asNew ? "داخل ملف اللعبة" : null, install, () => { if (!busy) { install = !install; if (!install) asNew = false; SaveSettings(); } });
-            // a car of its own: the game's car stays as it is, and the new one is spawned by its own name
-            Switch(g, "asnew", 488, "سيارة جديدة", asNew ? "ما تبدّل سيارة اللعبة" : "بدل سيارة اللعبة", asNew, () => { if (!busy) { asNew = !asNew; if (asNew) install = true; SaveSettings(); } });
         }
 
         // The second way is explained once, when it is turned on: it is the one that writes in the game's own file.
@@ -580,41 +477,6 @@ namespace Czft
             }
             SaveSettings();
             Invalidate();
-        }
-
-        void DrawMainButton(Graphics g)
-        {
-            var br = M(24, 522, 344, 52);
-            bool ready = !busy && work != null && scene != null;
-            if (busy) Fill(g, br, 10, A(255, 64, 62, 78));
-            else if (!ready) Fill(g, br, 10, A(70, 255, 255, 255));
-            else
-            {
-                using (var p = Round(br, 10))
-                using (var b = Theme.Sun(br, 0f, Hov("main")))
-                    g.FillPath(b, p);
-            }
-            string label = busy ? (percent >= 0 ? "يشتغل...  " + percent + "%" : "يشتغل...") : install ? (archive ? "حوّل وركّب داخل اللعبة" : "حوّل وركّب") : "حوّل";
-            Txt(g, label, F(20, true), busy || !ready ? A(200, 255, 255, 255) : Theme.OnAccent, br, 1);
-            if (ready) AddHot("main", br, Build);
-
-            var track = M(24, 580, 344, 4);
-            if (busy)
-            {
-                Fill(g, track, 2, A(40, 255, 255, 255));
-                if (percent >= 0) Grad(g, M(24 + 344 * (1 - percent / 100f), 580, Math.Max(4, 344 * percent / 100f), 4), 2, Violet, Pink, 0f);
-                else
-                {
-                    float seg = 90, pos = spin * (344 + seg) - seg, a = Math.Max(0, pos), bnd = Math.Min(344, pos + seg);
-                    if (bnd > a) Fill(g, M(24 + a, 580, bnd - a, 4), 2, Color.FromArgb(120, 200, 255));
-                }
-            }
-            else if (lastFile != null)
-            {
-                var or = M(24, 584, 344, 22);
-                Txt(g, "افتح مكان الملف", F(12, true), Hov("open") ? Color.White : Amber, or, 1);
-                AddHot("open", or, () => { try { Process.Start("explorer.exe", "/select,\"" + lastFile + "\""); } catch { } });
-            }
         }
 
         // One small button over the picture.
@@ -677,52 +539,13 @@ namespace Czft
         // The hand settings: the collision shape's four measures, and the game car's kept pieces to take out.
         static readonly string[] GripNames = { "قدام", "ورا", "العرض", "الارتفاع" };
 
-        // The hand settings: done in the picture itself (the handles of the collision shape are dragged, a piece of the
-        // game car is clicked); here only what was changed, and the way back.
-        void DrawTools(Graphics g)
-        {
-            bool wide = big;
-            float w = wide ? 900 : 534;
-            var moved = new List<string>();
-            for (int i = 0; i < 4; i++) if (hitBy[i] != 0) moved.Add(GripNames[i] + " " + (hitBy[i] > 0 ? "+" : "−") + Math.Abs(hitBy[i]) + " سم");
-            Dot(g, Q(411, 461, 8, 8), Color.FromArgb(60, 220, 120));
-            Txt(g, "التصادم: اسحب النقط الخضراء في الصورة" + (moved.Count == 0 ? "" : " · " + string.Join("، ", moved.ToArray())),
-                F(12.5f, false), A(235, 255, 255, 255), Q(430, 454, w - 110, 22));
-            if (moved.Count > 0) Chip(g, "hitreset", Q(404 + w - 96, 454, 96, 22), "رجّع التصادم", false, () => { hitBy = new int[4]; HitRun(); Invalidate(); });
-            Dot(g, Q(411, 487, 8, 8), Color.FromArgb(235, 70, 70));
-            Txt(g, scene.Kept.Count == 0 ? "ما بقى من سيارة اللعبة قطع تنحذف" : "قطع سيارة اللعبة: اضغط القطعة في الصورة تنحذف لحالها، أو احذف النوع كله من هنا",
-                F(12.5f, false), A(235, 255, 255, 255), Q(430, 480, w - 110, 22));
-            if (drops.Count > 0)
-                Chip(g, "dropreset", Q(404 + w - 96, 480, 96, 22), "رجّع القطع", false, () => { drops.Clear(); scene.Hide(drops); viewDirty = true; viewFine = true; lastFile = null; Invalidate(); });
-            // one switch for each kind of piece: lit when all of its pieces are out, with how many when only some are
-            var kinds = scene.Kept.Select(k => k.Contains(":") ? k.Substring(0, k.IndexOf(':')) : k).Distinct().ToList();
-            int perRow = wide ? 10 : 6;
-            float cw = (w - (perRow - 1) * 4) / perRow;
-            for (int i = 0; i < kinds.Count && i < perRow * 2; i++)
-            {
-                string kind = kinds[i], label;
-                var mine = scene.Kept.Where(k => k == kind || k.StartsWith(kind + ":")).Distinct().ToList();
-                int outNow = mine.Count(drops.Contains);
-                if (!PartNames.TryGetValue(kind, out label)) label = kind;
-                if (outNow > 0 && outNow < mine.Count) label += " " + outNow + "/" + mine.Count;
-                Chip(g, "kind" + i, Q(404 + (i % perRow) * (cw + 4), 506 + (i / perRow) * 26, cw, 22), label, outNow == mine.Count, () =>
-                {
-                    if (scene == null || busy) return;
-                    if (outNow == mine.Count) foreach (string k in mine) drops.Remove(k); else foreach (string k in mine) drops.Add(k);
-                    scene.Hide(drops); viewDirty = true; viewFine = true; lastFile = null;
-                    Say(drops.Count == 0 ? "كل قطع سيارة اللعبة باقية" : "المحذوف ما ينرسم ولا ينكتب في السيارة: اضغط حوّل وبيركب كذا");
-                    Invalidate();
-                });
-            }
-        }
-
         // The handles of the collision shape over the picture: one at the middle of its front, its rear, its side and
         // its top. They stand where the shape's own box is, and go with the mouse at once while the engine works.
         void DrawGrips(Graphics g, RectangleF r)
         {
             for (int i = 0; i < 4; i++) gripDots[i] = PointF.Empty;
             double[] lo, hi;
-            if (!tools || scene == null || scene.Last == null || hitMode == 0 || !scene.HitBox(out lo, out hi)) return;
+            if (sec != SecHit || scene == null || scene.Last == null || hitMode == 0 || !scene.HitBox(out lo, out hi)) return;
             double mx = (lo[0] + hi[0]) / 2, my = (lo[1] + hi[1]) / 2, mz = (lo[2] + hi[2]) / 2;
             double[][] at = { new[] { mx, hi[1], mz }, new[] { mx, lo[1], mz }, new[] { hi[0], my, mz }, new[] { mx, my, hi[2] } };
             double[][] way = { new[] { 0.0, 1, 0 }, new[] { 0.0, -1, 0 }, new[] { 1.0, 0, 0 }, new[] { 0.0, 0, 1 } };
@@ -751,9 +574,10 @@ namespace Czft
         }
         PointF[] gripWays = new PointF[4];      // a metre of each handle's way, in the window
 
+
         int GripAt(Point p)
         {
-            if (!tools || scene == null) return -1;
+            if (sec != SecHit || scene == null) return -1;
             float x = p.X / scale, y = p.Y / scale;
             for (int i = 0; i < 4; i++)
                 if (gripDots[i] != PointF.Empty && Math.Abs(gripDots[i].X - x) <= 13 && Math.Abs(gripDots[i].Y - y) <= 13) return i;
@@ -801,118 +625,6 @@ namespace Czft
 
         bool Looks(double yaw, double pitch) { return scene != null && Math.Abs(scene.Yaw - yaw) < 0.5 && Math.Abs(scene.Pitch - pitch) < 0.5; }
 
-        // A place in or under the picture: in the big picture those rows sit lower and start further right.
-        float qx, qy;
-        RectangleF Q(float x, float y, float w, float h) { return M(x + qx, y + (y >= 380 ? qy : 0), w, h); }
-
-        void DrawPreview(Graphics g)
-        {
-            bool wide = big && model != null;
-            float dx = wide ? 24 - 404 : 0, dy = wide ? 40 : 0;      // the rows under the picture move with its bottom edge
-            var card = wide ? M(12, 66, 976, 540) : M(392, 74, 584, 530);
-            Fill(g, card, 16, A(240, 18, 16, 28));
-            Border(g, card, 16, A(34, 255, 255, 255));
-            if (model == null) { viewRect = RectangleF.Empty; DrawHero(g, card); return; }
-
-            // the picture: the car as it will be, turned with the mouse
-            var r = wide ? M(24, 76, 952, 380) : M(404, 86, 560, 330);
-            viewRect = r; qx = dx; qy = dy;
-            Fill(g, r, 10, Scene.Back);
-            if (scene == null)
-                Txt(g, busy ? "أجهز المعاينة..." : "-", F(14, false), A(170, 255, 255, 255), r, 1);
-            else
-            {
-                int pw = Math.Max(16, (int)(r.Width * scale)), ph = Math.Max(16, (int)(r.Height * scale));
-                if (view == null || viewDirty || view.Width != pw || view.Height != ph)
-                {
-                    boxLines.Clear();
-                    Bitmap old = view;
-                    try { view = scene.Render(pw, ph, viewFine, sizeLevel != "good" ? boxLines : null); } catch { view = null; }
-                    if (old != null) old.Dispose();
-                    viewDirty = false;
-                }
-                var state = g.Save();
-                using (var p = Round(r, 10)) g.SetClip(p);
-                if (view != null) g.DrawImage(view, r);
-                if (boxLines.Count > 0)
-                    using (var pen = new Pen(Color.FromArgb(230, LevelColour(sizeLevel)), 1.3f) { DashPattern = new[] { 5f, 4f } })
-                        foreach (var l in boxLines)
-                            g.DrawLine(pen, r.X + l[0].X / scale, r.Y + l[0].Y / scale, r.X + l[1].X / scale, r.Y + l[1].Y / scale);
-                g.Restore(state);
-                Txt(g, tools ? "اسحب النقط تعدّل التصادم · اضغط قطعة من سيارة اللعبة تنحذف" : "اسحب الصورة بالماوس وتدور", F(11, false), A(tools ? 220 : 130, 255, 255, 255), Q(416, 90, 330, 20));
-                Chip(g, "big", new RectangleF(r.X + 10, r.Y + 8, 74, 24), wide ? "صغّر" : "كبّر", wide, () => { big = !big; viewDirty = true; viewFine = true; Invalidate(); });
-                DrawGrips(g, r);
-                if (wide) Chip(g, "main2", M(786, 460, 190, 30), busy ? (percent >= 0 ? "يشتغل...  " + percent + "%" : "يشتغل...") : "حوّل", true, () => { if (!busy && work != null && scene != null) Build(); });
-                if (boxLines.Count > 0 && selected >= 0)
-                    Txt(g, "الخط المنقط: حدود صدام " + cars[selected]["name"], F(11, false), Color.FromArgb(230, LevelColour(sizeLevel)), Q(654, 90, 300, 20), 2);
-                string[] names = { "زاوية", "جنب", "قدام", "ورا", "فوق" };
-                double[][] looks = { new[] { 45.0, 20 }, new[] { 0.0, 4 }, new[] { 90.0, 6 }, new[] { -90.0, 6 }, new[] { 0.0, 84 } };
-                for (int i = 0; i < names.Length; i++)
-                {
-                    double yaw = looks[i][0], pitch = looks[i][1];
-                    Chip(g, "look" + i, Q(404 + i * 60, 422, 54, 26), names[i], Looks(yaw, pitch), () => Look(yaw, pitch));
-                }
-                if (scene.Bay != null)
-                {
-                    // the game car's engine: lower or higher, seen at once in the picture
-                    Chip(g, "engdown", Q(710, 422, 24, 26), "▼", false, () => EngineBy(1));
-                    Txt(g, engineDrop == 0 ? "المكينة" : "المكينة " + (engineDrop > 0 ? "-" : "+") + Math.Abs(engineDrop), F(11, false), A(engineDrop == 0 ? 150 : 235, 255, 255, 255), Q(736, 422, 66, 26), 1);
-                    Chip(g, "engup", Q(804, 422, 24, 26), "▲", false, () => EngineBy(-1));
-                }
-                if (scene.Hit.Count > 0)
-                {
-                    // the collision shape: over the body (green the body's, blue the doors' and bumpers'), then alone
-                    string[] hitNames = { "التصادم", "التصادم: مع الموتر", "التصادم: لحاله" };
-                    Chip(g, "hit", Q(412, 382, 128, 26), hitNames[hitMode], hitMode != 0, () =>
-                    {
-                        hitMode = (hitMode + 1) % 3; scene.HitMode = hitMode; viewDirty = true; viewFine = true;
-                        Say(hitMode == 0 ? "" : "الأخضر: اللي يوقف السيارات والجدران والشجر. الأزرق: الأبواب والكبوت والصدام");
-                        Invalidate();
-                    });
-                }
-                // the model's size: some are drawn bigger than the real car
-                Chip(g, "sizedown", Q(682, 382, 22, 26), "▼", false, () => SizeBy(-2));
-                Txt(g, "الحجم " + sizePct + "%", F(11, false), A(sizePct == 100 ? 150 : 235, 255, 255, 255), Q(706, 382, 90, 26), 1);
-                Chip(g, "sizeup", Q(798, 382, 22, 26), "▲", false, () => SizeBy(2));
-                string[] showNames = { "الموتر على السيارة", "سيارة اللعبة كاملة", "اللي بقى منها" };
-                Chip(g, "nomodel", Q(546, 382, 130, 26), showNames[show], show != 0, () =>
-                {
-                    show = (show + 1) % 3; noModel = show == 2;
-                    scene.NoModel = noModel; scene.Whole = show == 1; viewDirty = true; viewFine = true;
-                    Say(show == 1 ? "سيارة اللعبة بكل قطعها قبل ما يركب عليها الموتر" : show == 2 ? "هذا اللي يبقى من سيارة اللعبة تحت الموتر: احذف منه من «تعديل يدوي»" : "");
-                    Invalidate();
-                });
-                Chip(g, "tools", Q(826, 382, 130, 26), "تعديل يدوي", tools, () =>
-                {
-                    tools = !tools; scene.Edit = tools;
-                    if (tools && hitMode == 0 && scene.Hit.Count > 0) { hitMode = 1; scene.HitMode = 1; }
-                    viewDirty = true; viewFine = true; Invalidate();
-                });
-                Chip(g, "flip", Q(834, 422, 130, 26), "اقلب الأمام والخلف", flip, () => { if (!busy) { flip = !flip; if (work != null && selected >= 0) Prep(); } });
-            }
-
-            // the check: one verdict, then what to know; or the hand settings in its place
-            if (tools && scene != null) DrawTools(g);
-            else if (verdict != "")
-            {
-                Color vc = LevelColour(grade);
-                Dot(g, Q(408, 461, 14, 14), vc);
-                Txt(g, verdict, F(16, true), vc, Q(430, 454, 534, 28));
-                // four lines: when there is more to say, the last one names the rest
-                var lines = notes.Count <= 4 ? notes : notes.Take(3).Concat(new[] { new[] { "info",
-                    "وملاحظات ثانية على: " + string.Join("، ", notes.Skip(3).Where(n => n[0] != "good").Select(n => n[2]).Distinct().ToArray()) } }).ToList();
-                for (int i = 0; i < lines.Count; i++)
-                {
-                    float y = 484 + i * 21;
-                    if (wide && i > 0) break;                                   // the big picture leaves room for one
-                    Dot(g, Q(411, y + 7, 8, 8), LevelColour(lines[i][0]));
-                    Txt(g, lines[i][1], F(12.5f, false), A(lines[i][0] == "good" ? 170 : 235, 255, 255, 255), Q(430, y, wide ? 900 : 534, 21));
-                }
-            }
-            else if (scene == null && !busy)
-                Txt(g, "اختر سيارة من القائمة", F(13, false), A(150, 255, 255, 255), Q(404, 454, 560, 28), 1);
-            Txt(g, status, F(13, false), A(225, 255, 255, 255), wide ? M(24, 578, 952, 24) : M(404, 572, 560, 26), 1);
-        }
 
         static void DrawImage(Graphics g, Image img, RectangleF r)
         {
@@ -985,84 +697,6 @@ namespace Czft
             return null;
         }
 
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            base.OnMouseMove(e);
-            if (grip >= 0 && scene != null)
-            {
-                float mx = e.X / scale - gripAt.X, my = e.Y / scale - gripAt.Y, len = gripWay.X * gripWay.X + gripWay.Y * gripWay.Y;
-                int to = len < 1 ? gripFrom : Math.Max(-60, Math.Min(60, gripFrom + (int)Math.Round((mx * gripWay.X + my * gripWay.Y) / len * 100)));
-                if (to != hitBy[grip]) { hitBy[grip] = to; HitRun(); Invalidate(); }
-                return;
-            }
-            if (dragging && scene != null)
-            {
-                scene.Yaw -= (e.X - dragAt.X) * 0.45 / scale;
-                scene.Pitch = Math.Max(-4, Math.Min(86, scene.Pitch + (e.Y - dragAt.Y) * 0.35 / scale));
-                dragAt = e.Location;
-                viewDirty = true; viewFine = false;
-                Invalidate();
-                return;
-            }
-            var h = HotAt(e.Location);
-            int over = h == null && page == 0 ? GripAt(e.Location) : -1;
-            string id = h != null ? h.Id : over >= 0 ? "grip" + over : null;
-            Cursor = h == null && over < 0 ? Cursors.Default : Cursors.Hand;
-            if (id != hover) { hover = id; Invalidate(); }
-        }
-
-        protected override void OnMouseLeave(EventArgs e)
-        {
-            base.OnMouseLeave(e);
-            if (hover != null) { hover = null; Invalidate(); }
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            base.OnMouseDown(e);
-            if (e.Button != MouseButtons.Left) return;
-            var h = HotAt(e.Location);
-            if (h != null) { h.Do(); Invalidate(); return; }
-            if (page == 0 && scene != null && viewRect.Contains(new PointF(e.X / scale, e.Y / scale)))
-            {
-                int g = GripAt(e.Location);
-                if (g >= 0) { grip = g; gripFrom = hitBy[g]; gripAt = new PointF(e.X / scale, e.Y / scale); gripWay = gripWays[g]; Capture = true; return; }
-                dragging = true; dragAt = e.Location; downAt = e.Location; Capture = true; return;
-            }
-            if (e.Y < 60 * scale) { ReleaseCapture(); SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero); } // drag by the top bar
-        }
-
-        protected override void OnMouseUp(MouseEventArgs e)
-        {
-            base.OnMouseUp(e);
-            if (grip >= 0) { grip = -1; Capture = false; viewDirty = true; viewFine = true; Invalidate(); return; }
-            if (!dragging) return;
-            dragging = false; Capture = false;
-            if (tools && scene != null && Math.Abs(e.X - downAt.X) < 4 && Math.Abs(e.Y - downAt.Y) < 4)
-            {
-                // a click, not a turn: the piece of the game car under it goes out, or comes back
-                int k = scene.Pick(e.X - viewRect.X * scale, e.Y - viewRect.Y * scale);
-                if (k >= 0 && k < scene.Kept.Count) DropPart(scene.Kept[k]);
-            }
-            viewDirty = true; viewFine = true;         // the sharp picture, once the turning stops
-            Invalidate();
-        }
-
-        protected override void OnMouseWheel(MouseEventArgs e)
-        {
-            base.OnMouseWheel(e);
-            if (page == 1)
-            {
-                instScroll = Math.Max(0, Math.Min(Math.Max(0, installed.Count - InstRows), instScroll - Math.Sign(e.Delta)));
-                Invalidate();
-                return;
-            }
-            int count = Listed().Count;
-            if (count <= Rows) return;
-            scroll = Math.Max(0, Math.Min(count - Rows, scroll - Math.Sign(e.Delta)));
-            Invalidate();
-        }
-
         void Say(string text)
         {
             if (InvokeRequired) { BeginInvoke(new Action<string>(Say), text); return; }
@@ -1119,6 +753,8 @@ namespace Czft
             if (s != null && s.TryGetValue("install", out inst) && inst is bool) install = (bool)inst;
             if (s != null && s.TryGetValue("archive", out inst) && inst is bool) archive = (bool)inst;
             if (s != null && s.TryGetValue("new", out inst) && inst is bool) asNew = (bool)inst && install;
+            if (s != null && s.TryGetValue("menu_key", out inst) && inst is int) menuKey = (int)inst; else ReadMenuTxt();
+            if (s != null && s.TryGetValue("menu_seat", out inst) && inst is bool) menuSeat = (bool)inst;
             bool changed = false;
             if (!IsGameDir(game)) { game = FindGameDir(); changed |= game != ""; }
             if (!IsBinDir(bin)) { bin = FindBinDir(); changed |= bin != ""; }
@@ -1129,7 +765,61 @@ namespace Czft
         {
             var s = new Dictionary<string, object>();
             s["game"] = game; s["bin"] = bin; s["install"] = install; s["archive"] = archive; s["new"] = asNew;
+            s["menu_key"] = menuKey; s["menu_seat"] = menuSeat;
             try { File.WriteAllText(SettingsFile, json.Serialize(s), new UTF8Encoding(false)); } catch { }
+        }
+
+        // The list of installed cars in the game (carloader.dll): its key (0 = no list), and whether the player is
+        // put in the car. The loader reads them from menu.txt in its folder when the game starts.
+        int menuKey = 0x73; bool menuSeat = true;
+        static readonly KeyValuePair<string, int>[] MenuKeys = MakeMenuKeys();
+        static KeyValuePair<string, int>[] MakeMenuKeys()
+        {
+            var l = new List<KeyValuePair<string, int>>();
+            for (int i = 1; i <= 12; i++) l.Add(new KeyValuePair<string, int>("F" + i, 0x6F + i));
+            l.Add(new KeyValuePair<string, int>("Insert", 0x2D)); l.Add(new KeyValuePair<string, int>("Delete", 0x2E));
+            l.Add(new KeyValuePair<string, int>("Home", 0x24)); l.Add(new KeyValuePair<string, int>("End", 0x23));
+            l.Add(new KeyValuePair<string, int>("Page Up", 0x21)); l.Add(new KeyValuePair<string, int>("Page Down", 0x22));
+            for (int i = 0; i <= 9; i++) l.Add(new KeyValuePair<string, int>("Num " + i, 0x60 + i));
+            l.Add(new KeyValuePair<string, int>("Num *", 0x6A)); l.Add(new KeyValuePair<string, int>("Num +", 0x6B)); l.Add(new KeyValuePair<string, int>("Num -", 0x6D));
+            l.Add(new KeyValuePair<string, int>("بدون قائمة", 0));
+            return l.ToArray();
+        }
+
+        void ReadMenuTxt()
+        {
+            try
+            {
+                foreach (string d in CarloaderDirs())
+                {
+                    string f = Path.Combine(d, "menu.txt");
+                    if (!File.Exists(f)) continue;
+                    foreach (string raw in File.ReadAllLines(f))
+                    {
+                        string line = raw.Trim().ToLowerInvariant(); int k;
+                        if (line == "off") menuKey = 0;
+                        else if (line == "seat=off") menuSeat = false;
+                        else if (line.StartsWith("key=") && int.TryParse(line.Substring(4).Replace("0x", ""), System.Globalization.NumberStyles.HexNumber, null, out k) && k > 0 && k < 0xFF) menuKey = k;
+                    }
+                    return;
+                }
+            }
+            catch { }
+        }
+
+        void WriteMenuTxt()
+        {
+            try
+            {
+                foreach (string d in CarloaderDirs())
+                {
+                    var lines = new List<string>();
+                    if (menuKey == 0) lines.Add("off"); else lines.Add("key=" + menuKey.ToString("x2"));
+                    if (!menuSeat) lines.Add("seat=off");
+                    File.WriteAllLines(Path.Combine(d, "menu.txt"), lines.ToArray(), new UTF8Encoding(false));
+                }
+            }
+            catch { }
         }
 
         // What is missing before a model can go in, or null.
@@ -1203,13 +893,12 @@ namespace Czft
         // What changed in this version and the ways of installing, in a few lines: the button of the top bar, and
         // once by itself after an update.
         static readonly string[] News = {
-            "«سيارة جديدة»: موترك ينضاف كسيارة مستقلة باسمها، وسيارة اللعبة تبقى مثل ما هي.",
-            "قائمة داخل اللعبة (F4) تطلّع منها سياراتك الجديدة بأسمائها.",
-            "المعاينة: تشوف سيارة اللعبة قبل وبعد، وتحذف قطعها بضغطة، وتعدّل التصادم بالسحب، وتغير حجم الموتر وارتفاع المكينة.",
-            "«عدّل» في صفحة «سياراتي المركّبة»: تفتح الموتر بإعداداته وتركبه من جديد.",
-            "موترات GTA V: تختار ملف الصور (ytd) من أي مكان.",
-            "الأنوار: لمبات السيارة الجديدة من موترك، وأشرطة LED حقت سيارة اللعبة تنتقل للمبات موترك الخلفية.",
-            "التصادم من ورا وعلى الجوانب صار على مقاس موترك." };
+            "البرنامج صار محرر: الأقسام يمين، المعاينة كبيرة في النص، وإعدادات كل قسم يسار.",
+            "المعاينة: الموتر بصوره الحقيقية وتختار لون صبغه. الزر اليسار يلف، اليمين يحرّك، العجلة تقرّب، ضغطتين توسّط.",
+            "لوحة الأرقام: تحطها وين ما تبي على موترك، بالسحب أو بالأسهم أو بالسنتي، وتلصق على الجسم لحالها.",
+            "قائمة السيارات داخل اللعبة: تغيّر زرها من الإعدادات، واللاعب يركب السيارة أول ما تطلع.",
+            "أنوار السيارة الجديدة: اللمبات الخلفية ونور اللوحة تشتغل في مكانها على موترك.",
+            "الكراج على السيارة الجديدة: الملصقات (livery) تجي في مكانها، والكبوت ياخذ الصبغ، وزجاج الأبواب زجاج اللعبة (ينزل ويتضلل). لسه نحسّن فيه." };
         static readonly string[][] Ways = {
             new[] { "١. العادية (لأغلب الناس)", "خل «ركّبها في اللعبة على طول» شغّال واضغط «حوّل وركّب». الموتر ينحط في مجلد المودات مع carloader.dll، وملفات اللعبة ما تنلمس. الحذف من صفحة «سياراتي المركّبة»." },
             new[] { "٢. بيدك", "طفّ «ركّبها في اللعبة على طول» واضغط «حوّل». تطلع ملفات الموتر، وتحطها أنت في mods\\carloader وتحط carloader.dll في mods." },
@@ -1290,6 +979,17 @@ namespace Czft
             var note = new Label { AutoSize = true, ForeColor = Color.FromArgb(170, 170, 185), Margin = new Padding(3, 10, 3, 6),
                 Text = "البرنامج ما يحتاج بلندر ولا أي برنامج ثاني. البيانات وملفات الشغل في:\r\n" + DataDir };
             t.Controls.Add(new Label()); t.Controls.Add(note); t.Controls.Add(new Label());
+            // the list of installed cars inside the game
+            var keyBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 160, RightToLeft = RightToLeft.No, Anchor = AnchorStyles.Right };
+            foreach (var k in MenuKeys) keyBox.Items.Add(k.Key);
+            keyBox.SelectedIndex = Math.Max(0, Array.FindIndex(MenuKeys, k => k.Value == menuKey));
+            t.Controls.Add(new Label { Text = "زر قائمة السيارات داخل اللعبة:", AutoSize = true, Margin = new Padding(3, 8, 3, 3) });
+            t.Controls.Add(keyBox); t.Controls.Add(new Label());
+            var seatBox = new CheckBox { Text = "اللاعب يركب السيارة أول ما تطلع من القائمة", AutoSize = true, Checked = menuSeat, Margin = new Padding(3, 6, 3, 3) };
+            t.Controls.Add(new Label()); t.Controls.Add(seatBox); t.Controls.Add(new Label());
+            t.Controls.Add(new Label());
+            t.Controls.Add(new Label { AutoSize = true, ForeColor = Color.FromArgb(170, 170, 185), Margin = new Padding(3, 0, 3, 8), Text = "يتغيّر من التشغيل الجاي للعبة." });
+            t.Controls.Add(new Label());
             // the game's own file, when cars were put inside it (the second way of installing)
             bool restore = false;
             if (GameFiles.Changed(game))
@@ -1324,7 +1024,9 @@ namespace Czft
             {
                 game = gmB.Text.Trim();
                 bin = binB.Text.Trim();
+                menuKey = MenuKeys[Math.Max(0, keyBox.SelectedIndex)].Value; menuSeat = seatBox.Checked;
                 SaveSettings();
+                WriteMenuTxt();
                 Say(Missing() ?? (model == null ? "انحفظت الإعدادات. اسحب ملف الموتر عشان نبدأ" : "انحفظت الإعدادات"));
             }
             Invalidate();
@@ -1652,8 +1354,9 @@ namespace Czft
             string missing = Missing();
             if (missing != null) { Say(missing); Ask(missing); return; }
             model = file;
-            work = null; measures = ""; cars.Clear(); selected = -1; scroll = 0; flip = false; sizePct = sizeRan = 100; editOver = editTitle = null; lastFile = null; find = ""; engineDrop = 0; hitBy = new int[4]; drops.Clear(); dropPage = 0;
+            work = null; measures = ""; cars.Clear(); selected = -1; scroll = 0; flip = false; sizePct = sizeRan = 100; editOver = editTitle = null; lastFile = null; find = ""; engineDrop = 0; plateBy = new int[6]; hitBy = new int[4]; drops.Clear(); dropPage = 0;
             scene = null; verdict = ""; grade = ""; notes.Clear(); viewDirty = true;
+            sec = SecCar; tools = false; plateStick = new[] { true, true };
             var probe = new List<string> { "probe", file };
             string wanted = null;
             if (edit != null)
@@ -1668,6 +1371,11 @@ namespace Czft
                 }
                 if (m.TryGetValue("drop", out v)) foreach (string d in v.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)) drops.Add(d);
                 if (m.TryGetValue("engine-drop", out v) && int.TryParse(v, out n)) engineDrop = n;
+                if (m.TryGetValue("plate", out v))
+                {
+                    string[] p = v.Split(',');
+                    for (int i = 0; i < 6 && i < p.Length; i++) int.TryParse(p[i], out plateBy[i]);
+                }
                 m.TryGetValue("car", out wanted);
                 install = true;
                 if (edit.Key.StartsWith("N:")) { asNew = true; editOver = edit.Key.Substring(2); editTitle = m.ContainsKey("title") && m["title"] != "" ? m["title"] : editOver; }
@@ -1736,7 +1444,22 @@ namespace Czft
                 try { string stockFile = r.ContainsKey("stock") ? (string)r["stock"] : ""; if (stockFile != "") next.Stock = Solid.Load(stockFile); } catch { }
                 next.Whole = show == 1;
                 next.NoModel = noModel; next.Edit = tools; hitShown = (int[])hitBy.Clone();
+                plateBase = new double[2][];
+                try
+                {
+                    var job = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(work, "job.json"), Encoding.UTF8));
+                    for (int e = 0; e < 2; e++)
+                    {
+                        object at;
+                        if (!job.TryGetValue(e == 0 ? "plate_f" : "plate_r", out at)) continue;
+                        var l = (ArrayList)at;
+                        plateBase[e] = new[] { Convert.ToDouble(l[0]), Convert.ToDouble(l[1]), Convert.ToDouble(l[2]) };
+                    }
+                }
+                catch { }
+                Scene was = scene;
                 scene = next; viewDirty = true; viewFine = true;
+                SceneReady(was);
                 sizeLevel = (string)r["size"];
                 var check = (Dictionary<string, object>)r["check"];
                 grade = (string)check["grade"]; verdict = (string)check["title"];
@@ -1761,6 +1484,7 @@ namespace Czft
             if (hitBy.Any(v => v != 0)) { args.Add("--collide"); args.Add(string.Join(",", hitBy)); }
             if (drops.Count > 0) { args.Add("--drop"); args.Add(string.Join(",", drops)); }
             if (engineDrop != 0) { args.Add("--engine-drop"); args.Add(engineDrop.ToString(System.Globalization.CultureInfo.InvariantCulture)); }
+            if (plateBy.Any(v => v != 0)) { args.Add("--plate"); args.Add(string.Join(",", plateBy)); }
             if (install)
             {
                 if (!IsBinDir(bin)) { BrowseBin(); if (!IsBinDir(bin)) return; }
@@ -1784,6 +1508,7 @@ namespace Czft
             {
                 lastFile = (string)r["file"];
                 string car = (string)r["car"];
+                if (install) WriteMenuTxt();
                 instLoaded = false;
                 if (r.ContainsKey("new"))
                 {

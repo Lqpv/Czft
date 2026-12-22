@@ -16,12 +16,16 @@ namespace Czft
     {
         public Color Colour; public double[] P, N; public int[] T;
         public bool Off;                    // not drawn: a piece of the game car the user took out
+        public float[] UV;                  // u v a vertex (v down), or null
+        public int Tex = -1;                // the picture it draws with (tex\<number>.pic of the work folder), or -1
+        public byte Kind;                   // 0 plain, 1 paint, 2 glass, 3 lamp, 4 a picture with holes
+        public const byte Paint = 1, Glass = 2, Lamp = 3, Holes = 4;
 
         public static void Save(string path, List<Solid> all)
         {
             using (var w = new BinaryWriter(new FileStream(path, FileMode.Create, FileAccess.Write)))
             {
-                w.Write(0x31565A43); w.Write(all.Count);                        // "CZV1"
+                w.Write(0x32565A43); w.Write(all.Count);                        // "CZV2"
                 foreach (var s in all)
                 {
                     w.Write(s.Colour.ToArgb()); w.Write(s.P.Length / 3); w.Write(s.T.Length); w.Write(s.N != null);
@@ -36,6 +40,9 @@ namespace Czft
                     }
                     raw = new byte[s.T.Length * 4];
                     Buffer.BlockCopy(s.T, 0, raw, 0, raw.Length); w.Write(raw);
+                    bool uv = s.UV != null && s.UV.Length == s.P.Length / 3 * 2;
+                    w.Write(s.Kind); w.Write(s.Tex); w.Write(uv);
+                    if (uv) { raw = new byte[s.UV.Length * 4]; Buffer.BlockCopy(s.UV, 0, raw, 0, raw.Length); w.Write(raw); }
                 }
             }
         }
@@ -45,7 +52,8 @@ namespace Czft
             var all = new List<Solid>();
             using (var r = new BinaryReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)))
             {
-                if (r.ReadInt32() != 0x31565A43) throw new InvalidDataException("not a preview file");
+                int magic = r.ReadInt32();
+                if (magic != 0x31565A43 && magic != 0x32565A43) throw new InvalidDataException("not a preview file");
                 int count = r.ReadInt32();
                 for (int k = 0; k < count; k++)
                 {
@@ -63,6 +71,11 @@ namespace Czft
                     }
                     s.T = new int[nt];
                     Buffer.BlockCopy(r.ReadBytes(nt * 4), 0, s.T, 0, nt * 4);
+                    if (magic == 0x32565A43)
+                    {
+                        s.Kind = r.ReadByte(); s.Tex = r.ReadInt32();
+                        if (r.ReadBoolean()) { s.UV = new float[nv * 2]; Buffer.BlockCopy(r.ReadBytes(nv * 8), 0, s.UV, 0, nv * 8); }
+                    }
                     all.Add(s);
                 }
             }
@@ -159,7 +172,77 @@ namespace Czft
         public double[] BoxLo, BoxHi;           // the game car's own box (what the new body collides as), or null
         public double Ground;
         public double Yaw = 45, Pitch = 20;     // degrees: 0, 0 looks at the car's right side, its front to the right
-        public static readonly Color Back = Color.FromArgb(22, 24, 34);
+        public static readonly Color Back = Color.FromArgb(18, 19, 27);
+        // The mouse's own camera: nearer by the wheel (1 = the whole car), moved by the right button (metres, in the
+        // picture's own right and up).
+        public double Zoom = 1, PanX, PanY;
+        public Dictionary<int, Skin> Skins = new Dictionary<int, Skin>();      // the model's pictures, by their number
+        public Color Paint = Color.FromArgb(206, 210, 218);                     // the colour the painted pieces show in
+        public bool Plain;                                                       // without the pictures: each piece in one colour
+        // The number plates (front, rear), drawn as plates when set: x y z of each one's middle.
+        public double[][] Plates = new double[2][];
+        public const double PlateW = 0.305, PlateH = 0.155;
+
+        void DrawPlates(Shot shot)
+        {
+            for (int e = 0; e < 2; e++)
+            {
+                double[] at = Plates[e];
+                if (at == null) continue;
+                double f = e == 0 ? 1 : -1, w = PlateW / 2, h = PlateH / 2;
+                for (int ring = 0; ring < 2; ring++)
+                {
+                    double ww = w - ring * 0.012, hh = h - ring * 0.012, y = at[1] + f * (0.004 + ring * 0.002);
+                    shot.Draw(new[] { at[0] - ww, y, at[2] - hh, at[0] + ww, y, at[2] - hh, at[0] + ww, y, at[2] + hh, at[0] - ww, y, at[2] + hh },
+                        new[] { 0, f, 0, 0, f, 0, 0, f, 0, 0, f, 0 }, new[] { 0, 1, 2, 0, 2, 3 }, ring == 0 ? Color.FromArgb(34, 36, 44) : Color.FromArgb(244, 244, 240));
+                }
+            }
+        }
+
+        // How far from a point, along a line, the new body is first met (the model's solid pieces alone), or -1.
+        public double BodyAt(double[] o, double[] d)
+        {
+            double best = double.MaxValue;
+            for (int k = Math.Min(ModelFrom, Solids.Count); k < Solids.Count; k++)
+            {
+                var s = Solids[k];
+                if (s.Colour.A < 255) continue;
+                double[] P = s.P; int[] T = s.T;
+                for (int t = 0; t + 2 < T.Length; t += 3)
+                {
+                    int a = T[t] * 3, b = T[t + 1] * 3, c = T[t + 2] * 3;
+                    double e1x = P[b] - P[a], e1y = P[b + 1] - P[a + 1], e1z = P[b + 2] - P[a + 2];
+                    double e2x = P[c] - P[a], e2y = P[c + 1] - P[a + 1], e2z = P[c + 2] - P[a + 2];
+                    double hx = d[1] * e2z - d[2] * e2y, hy = d[2] * e2x - d[0] * e2z, hz = d[0] * e2y - d[1] * e2x;
+                    double det = e1x * hx + e1y * hy + e1z * hz;
+                    if (det > -1e-12 && det < 1e-12) continue;
+                    double f = 1 / det, sx = o[0] - P[a], sy = o[1] - P[a + 1], sz = o[2] - P[a + 2];
+                    double u = f * (sx * hx + sy * hy + sz * hz);
+                    if (u < 0 || u > 1) continue;
+                    double qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x;
+                    double v = f * (d[0] * qx + d[1] * qy + d[2] * qz);
+                    if (v < 0 || u + v > 1) continue;
+                    double dist = f * (e2x * qx + e2y * qy + e2z * qz);
+                    if (dist > 0 && dist < best) best = dist;
+                }
+            }
+            return best == double.MaxValue ? -1 : best;
+        }
+
+        // One solid as the picture shows it: the model's pieces with their pictures and the chosen paint.
+        void Put(Shot shot, int k, Solid s, Color colour)
+        {
+            if (k < ModelFrom || Plain || s.Colour.R == 240 && s.Colour.G == 70) { shot.Draw(s.P, s.N, s.T, colour); return; }
+            Skin skin = null;
+            if (s.UV != null && s.Tex >= 0) Skins.TryGetValue(s.Tex, out skin);
+            if (s.Kind == Solid.Paint)
+            {
+                if (skin != null && skin.Mean < 150) skin = null;        // a dark picture under the paint is its dirt, not its colour
+                shot.Draw(s.P, s.N, s.T, Paint, s.UV, skin, 0.6, false);
+            }
+            else if (skin != null) shot.Draw(s.P, s.N, s.T, Color.FromArgb(colour.A, 255, 255, 255), s.UV, skin, s.Kind == Solid.Lamp ? 0.5 : s.Kind == Solid.Glass ? 0.8 : 0.06, s.Kind == Solid.Holes);
+            else shot.Draw(s.P, s.N, s.T, colour, null, null, s.Kind == Solid.Glass ? 0.8 : s.Kind == Solid.Lamp ? 0.5 : 0.06, false);
+        }
 
         // Points of the car's bulk, to frame the picture by what is really there (a box's corners stand far out of a
         // car seen from a corner).
@@ -191,22 +274,29 @@ namespace Czft
             double yr = Yaw * Math.PI / 180, pr = Pitch * Math.PI / 180;
             double[] dir = { Math.Cos(yr) * Math.Cos(pr), Math.Sin(yr) * Math.Cos(pr), Math.Sin(pr) };
             if (Fit == null) Fit = Sample();
-            for (double d = 2.5; d < 90; d *= 1.02)
+            double far = 2.5;
+            for (; far < 90; far *= 1.02)
             {
-                shot.Look(new[] { mid[0] + dir[0] * d, mid[1] + dir[1] * d, mid[2] + dir[2] * d }, mid);
+                shot.Look(new[] { mid[0] + dir[0] * far, mid[1] + dir[1] * far, mid[2] + dir[2] * far }, mid);
                 shot.Lens(34);
                 if (shot.Holds(Fit, 0.05, 0.1, 0.05)) break;
             }
+            if (Zoom != 1 || PanX != 0 || PanY != 0)
+            {
+                double d = Math.Max(0.35, far / Zoom);
+                double[] R = shot.Right, U = shot.Up;
+                var at = new[] { mid[0] + R[0] * PanX + U[0] * PanY, mid[1] + R[1] * PanX + U[1] * PanY, mid[2] + R[2] * PanX + U[2] * PanY };
+                shot.Look(new[] { at[0] + dir[0] * d, at[1] + dir[1] * d, at[2] + dir[2] * d }, at);
+            }
             // what is see-through (a colour with alpha: the glass) goes on last, so the cabin shows behind it and the
             // outlines are those of the solid pieces
-            if (HitMode != 2) for (int k = 0; k < Solids.Count; k++) { var s = Solids[k]; if (Shown(k) && s.Colour.A == 255 && !s.Off) shot.Draw(s.P, s.N, s.T, k < Kept.Count && NoModel ? Color.FromArgb(150, 156, 172) : s.Colour); }
+            if (HitMode != 2) for (int k = 0; k < Solids.Count; k++) { var s = Solids[k]; if (Shown(k) && s.Colour.A == 255 && !s.Off) Put(shot, k, s, k < Kept.Count && NoModel ? Color.FromArgb(150, 156, 172) : s.Colour); }
             if (HitMode != 2 && Whole) foreach (var s in Stock) if (s.Colour.A == 255) shot.Draw(s.P, s.N, s.T, s.Colour);
             if (HitMode == 2) foreach (var s in Hit) if (s.Colour.A > 100) shot.Draw(s.P, s.N, s.T, Color.FromArgb(255, s.Colour));
+            if (HitMode != 2) DrawPlates(shot);
             shot.Outline();
-            double m = 0.7;
-            shot.Draw(new[] { Lo[0] - m, Lo[1] - m, Ground, Hi[0] + m, Lo[1] - m, Ground, Hi[0] + m, Hi[1] + m, Ground, Lo[0] - m, Hi[1] + m, Ground },
-                new double[] { 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1 }, new[] { 0, 1, 2, 0, 2, 3 }, Color.FromArgb(44, 47, 62));
-            if (HitMode != 2) for (int k = 0; k < Solids.Count; k++) { var s = Solids[k]; if (Shown(k) && s.Colour.A < 255 && !s.Off) shot.Draw(s.P, s.N, s.T, s.Colour); }
+            shot.Floor(Ground, Lo, Hi);
+            if (HitMode != 2) for (int k = 0; k < Solids.Count; k++) { var s = Solids[k]; if (Shown(k) && s.Colour.A < 255 && !s.Off) Put(shot, k, s, s.Colour); }
             if (HitMode != 2 && Whole) foreach (var s in Stock) if (s.Colour.A < 255) shot.Draw(s.P, s.N, s.T, s.Colour);
             if (Edit && HitMode != 2 && !(Whole && Stock.Count > 0)) for (int k = 0; k < Kept.Count && k < Solids.Count; k++) { var s = Solids[k]; if (s.Off) shot.Draw(s.P, s.N, s.T, Gone); }
             if (HitMode == 1) foreach (var s in Hit) shot.Draw(s.P, s.N, s.T, s.Colour);
@@ -224,12 +314,41 @@ namespace Czft
         }
     }
 
+    // A picture of the model, small enough to draw with: 0xAARRGGBB a point.
+    class Skin
+    {
+        public int W, H; public int[] Px; public int Mean;      // Mean: how bright it is on the whole, 0 to 255
+        public static Skin Load(string path)
+        {
+            Pic p = Pic.Load(path);
+            if (p == null) return null;
+            int step = 1;
+            while (p.W / step > 512 || p.H / step > 512) step *= 2;
+            var k = new Skin { W = Math.Max(1, p.W / step), H = Math.Max(1, p.H / step) };
+            k.Px = new int[k.W * k.H];
+            long sum = 0;
+            for (int y = 0; y < k.H; y++)
+                for (int x = 0; x < k.W; x++)
+                {
+                    int at = (y * step * p.W + x * step) * 4;
+                    int r = p.D[at], g = p.D[at + 1], b = p.D[at + 2], a = p.D[at + 3];
+                    k.Px[y * k.W + x] = a << 24 | r << 16 | g << 8 | b;
+                    sum += (r + g + b) / 3;
+                }
+            k.Mean = (int)(sum / k.Px.Length);
+            return k;
+        }
+    }
+
     class Shot
     {
         readonly int w, h, ss;
         readonly int[] px;
         readonly float[] depth;
         double[] eye = { 10, 0, 0 }, right = { 0, 1, 0 }, up = { 0, 0, 1 }, fwd = { -1, 0, 0 };
+        public double[] Right { get { return right; } }
+        public double[] Up { get { return up; } }
+        public double[] Eye { get { return eye; } }
         bool ortho = true;
         double zoom = 100;                  // pixels a metre (ortho), or the focal length in pixels
         readonly int back;
@@ -288,10 +407,16 @@ namespace Czft
             return true;
         }
 
-        public void Draw(double[] P, double[] N, int[] T, Color colour)
+        public void Draw(double[] P, double[] N, int[] T, Color colour) { Draw(P, N, T, colour, null, null, 0, false); }
+
+        // With a picture (uv, skin) the colour tints it; gloss adds the light's glint; holes leaves out the picture's
+        // see-through points.
+        public void Draw(double[] P, double[] N, int[] T, Color colour, float[] uv, Skin skin, double gloss, bool holes)
         {
             int nv = P.Length / 3;
-            var sx = new float[nv]; var sy = new float[nv]; var sz = new float[nv]; var li = new float[nv];
+            if (uv == null || uv.Length != nv * 2) skin = null;
+            var sx = new float[nv]; var sy = new float[nv]; var sz = new float[nv]; var li = new float[nv]; var gl = new float[nv];
+            var iw = skin != null ? new float[nv] : null;
             double[] light = Unit(new[] { -fwd[0] * 0.75 + up[0] * 0.55 + right[0] * 0.35, -fwd[1] * 0.75 + up[1] * 0.55 + right[1] * 0.35, -fwd[2] * 0.75 + up[2] * 0.55 + right[2] * 0.35 });
             for (int i = 0; i < nv; i++)
             {
@@ -299,12 +424,21 @@ namespace Czft
                 double vx = x * right[0] + y * right[1] + z * right[2], vy = x * up[0] + y * up[1] + z * up[2], vz = x * fwd[0] + y * fwd[1] + z * fwd[2];
                 double k = ortho ? zoom : (vz > 0.02 ? zoom / vz : 0);
                 sx[i] = (float)(w / 2.0 + vx * k); sy[i] = (float)(h / 2.0 - vy * k); sz[i] = ortho || vz > 0.02 ? (float)vz : float.NaN;
+                if (iw != null) iw[i] = ortho ? 1f : vz > 0.02 ? (float)(1 / vz) : 0f;
                 if (N != null)
                 {
                     double d = N[i * 3] * light[0] + N[i * 3 + 1] * light[1] + N[i * 3 + 2] * light[2];
-                    li[i] = (float)(0.38 + 0.62 * (d >= 0 ? d : -d * 0.7));
+                    li[i] = (float)(0.36 + 0.08 * N[i * 3 + 2] + 0.6 * (d >= 0 ? d : -d * 0.6));
+                    if (gloss > 0)
+                    {
+                        // the glint: where the surface faces half way between the light and the eye
+                        double hx = light[0] - fwd[0], hy = light[1] - fwd[1], hz = light[2] - fwd[2], hl = Math.Sqrt(hx * hx + hy * hy + hz * hz);
+                        double q = Math.Abs(N[i * 3] * hx + N[i * 3 + 1] * hy + N[i * 3 + 2] * hz) / hl;
+                        gl[i] = (float)(gloss * Math.Pow(q, 42) * 200);
+                    }
                 }
             }
+            int[] tex = skin != null ? skin.Px : null; int tw = skin != null ? skin.W : 0, th = skin != null ? skin.H : 0;
             int cr = colour.R, cg = colour.G, cb = colour.B;
             bool sheer = colour.A < 255;        // every other pixel: half see-through once the picture is scaled down
             for (int t = 0; t + 2 < T.Length; t += 3)
@@ -315,6 +449,13 @@ namespace Czft
                 float area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
                 if (area > -1e-6f && area < 1e-6f) continue;
                 float la = li[a], lb = li[b], lc = li[c];
+                float ga = gl[a], gb = gl[b], gc = gl[c];
+                float ua = 0, va = 0, ub = 0, vb = 0, uc = 0, vc = 0, wa = 0, wb = 0, wc = 0;
+                if (tex != null)
+                {
+                    wa = iw[a]; wb = iw[b]; wc = iw[c];
+                    ua = uv[a * 2] * wa; va = uv[a * 2 + 1] * wa; ub = uv[b * 2] * wb; vb = uv[b * 2 + 1] * wb; uc = uv[c * 2] * wc; vc = uv[c * 2 + 1] * wc;
+                }
                 if (N == null)
                 {
                     double ux = P[b * 3] - P[a * 3], uy = P[b * 3 + 1] - P[a * 3 + 1], uz = P[b * 3 + 2] - P[a * 3 + 2];
@@ -342,9 +483,23 @@ namespace Czft
                         if (w0 < 0 || w1 < 0 || w2 < 0) continue;
                         float z = w0 * sz[a] + w1 * sz[b] + w2 * sz[c];
                         if (z >= depth[row + x]) continue;
-                        depth[row + x] = z;
                         float l = w0 * la + w1 * lb + w2 * lc;
-                        int r = (int)(cr * l), g = (int)(cg * l), bl = (int)(cb * l);
+                        int r, g, bl;
+                        if (tex != null)
+                        {
+                            float q = w0 * wa + w1 * wb + w2 * wc;
+                            if (q <= 0) continue;
+                            float tu = (w0 * ua + w1 * ub + w2 * uc) / q, tv = (w0 * va + w1 * vb + w2 * vc) / q;
+                            tu -= (float)Math.Floor(tu); tv -= (float)Math.Floor(tv);
+                            int tx = (int)(tu * tw), ty = (int)(tv * th);
+                            if (tx >= tw) tx = tw - 1; if (ty >= th) ty = th - 1;
+                            int tc = tex[ty * tw + tx];
+                            if (holes && (tc >> 24 & 255) < 90) continue;
+                            r = (int)(cr * ((tc >> 16) & 255) / 255 * l); g = (int)(cg * ((tc >> 8) & 255) / 255 * l); bl = (int)(cb * (tc & 255) / 255 * l);
+                        }
+                        else { r = (int)(cr * l); g = (int)(cg * l); bl = (int)(cb * l); }
+                        depth[row + x] = z;
+                        if (gloss > 0) { int s = (int)(w0 * ga + w1 * gb + w2 * gc); r += s; g += s; bl += s; }
                         px[row + x] = unchecked((int)0xFF000000) | (r > 255 ? 255 : r) << 16 | (g > 255 ? 255 : g) << 8 | (bl > 255 ? 255 : bl);
                     }
                 }
@@ -352,6 +507,48 @@ namespace Czft
         }
 
         public void Draw(Piece p, Color colour) { Draw(p.P, p.N, p.T, colour); }
+
+        // The ground under the car and the sky behind it, where nothing is drawn yet: a floor ruled every half
+        // metre that fades away with distance, darker under the car.
+        public void Floor(double ground, double[] lo, double[] hi)
+        {
+            if (ortho) return;
+            double cx = (lo[0] + hi[0]) / 2, cy = (lo[1] + hi[1]) / 2, hx = (hi[0] - lo[0]) / 2 + 0.3, hy = (hi[1] - lo[1]) / 2 + 0.3;
+            double reach = Math.Max(hx, hy) + 3.2;
+            for (int y = 0; y < h; y++)
+            {
+                double b = (h / 2.0 - y - 0.5) / zoom;
+                double sky = (double)y / h;
+                int sr = (int)(30 - 12 * sky), sg = (int)(32 - 13 * sky), sb = (int)(46 - 19 * sky);
+                for (int x = 0; x < w; x++)
+                {
+                    int at = y * w + x;
+                    if (depth[at] != float.MaxValue) continue;
+                    int r = sr, g = sg, bl = sb;
+                    double a = (x + 0.5 - w / 2.0) / zoom;
+                    double dz = fwd[2] + right[2] * a + up[2] * b;
+                    double t = dz < -1e-6 ? (ground - eye[2]) / dz : -1;
+                    if (t > 0.05 && t < 400)
+                    {
+                        double px0 = eye[0] + (fwd[0] + right[0] * a + up[0] * b) * t - cx, py0 = eye[1] + (fwd[1] + right[1] * a + up[1] * b) * t - cy;
+                        double away = Math.Sqrt(px0 * px0 + py0 * py0) / reach;
+                        if (away < 1)
+                        {
+                            double fade = away < 0.55 ? 1 : 1 - (away - 0.55) / 0.45; fade = fade * fade * (3 - 2 * fade);
+                            double foot = t / zoom * 1.6 + 0.004;
+                            double gx = Math.Abs((px0 + cx) / 0.5 - Math.Round((px0 + cx) / 0.5)) * 0.5, gy = Math.Abs((py0 + cy) / 0.5 - Math.Round((py0 + cy) / 0.5)) * 0.5;
+                            double line = Math.Max(0, 1 - Math.Min(gx, gy) / foot) * Math.Min(1, 0.012 / foot + 0.25);
+                            double ex = px0 / hx, ey = py0 / hy, under = Math.Sqrt(ex * ex + ey * ey);
+                            double shade = under < 1.25 ? 1 - 0.5 * Math.Min(1, (1.25 - under) / 0.55) : 1;
+                            double fr = (38 + 34 * line) * shade, fg = (41 + 36 * line) * shade, fb = (54 + 44 * line) * shade;
+                            r = (int)(sr + (fr - sr) * fade); g = (int)(sg + (fg - sg) * fade); bl = (int)(sb + (fb - sb) * fade);
+                            depth[at] = (float)t;
+                        }
+                    }
+                    px[at] = unchecked((int)0xFF000000) | r << 16 | g << 8 | bl;
+                }
+            }
+        }
 
         // Where a point of the scene is in the finished picture; false when it is behind the eye.
         // The line of sight through a point of the picture (in the picture's own pixels).
@@ -409,7 +606,7 @@ namespace Czft
                         {
                             int at = (y * ss + j) * w + x * ss + i;
                             int c = px[at];
-                            if (edge != null && edge[at]) { r += ((c >> 16) & 255) * 2 / 5; g += ((c >> 8) & 255) * 2 / 5; b += (c & 255) * 2 / 5; continue; }
+                            if (edge != null && edge[at]) { r += ((c >> 16) & 255) * 3 / 5; g += ((c >> 8) & 255) * 3 / 5; b += (c & 255) * 3 / 5; continue; }
                             r += (c >> 16) & 255; g += (c >> 8) & 255; b += c & 255;
                         }
                     int n = ss * ss;

@@ -335,9 +335,27 @@ namespace Czft
                     Piece q = pieces[k];
                     if (string.IsNullOrEmpty(q.Rigid)) continue;
                     int bone = -1;
+                    int[] pane = null; Grid paneGrid = null;
                     if (q.Rigid.StartsWith("bone:"))
                     {
-                        bone = ctx.Carrier(q.Rigid.Substring(5));
+                        string rn = q.Rigid.Substring(5);
+                        bone = ctx.Carrier(rn);
+                        if (Fitting.Window.IsMatch(rn))
+                        {
+                            // a door's window: the game car's window of that door, which winds down, and the look of its
+                            // pane (the pane's own number: what breaks and what the door's switch moves); a car
+                            // without one keeps the glass on the door
+                            int[] now = p.BonesAny();
+                            var idx = new List<int>();
+                            if (bone >= 0 && now != null) for (int s = 0; s < p.Count; s++) if (now[s] == bone) idx.Add(s);
+                            if (idx.Count == 0) bone = ctx.Carrier(Fitting.DoorOf(rn));
+                            else
+                            {
+                                var lp = new double[idx.Count * 3];
+                                for (int s = 0; s < idx.Count; s++) { lp[s * 3] = stock[idx[s] * 3]; lp[s * 3 + 1] = stock[idx[s] * 3 + 1]; lp[s * 3 + 2] = stock[idx[s] * 3 + 2]; }
+                                pane = idx.ToArray(); paneGrid = new Grid(lp);
+                            }
+                        }
                         if (bone < 0) continue;
                     }
                     else
@@ -360,6 +378,7 @@ namespace Czft
                     {
                         int v = start[k] + i;
                         forced[v] = bone;
+                        if (paneGrid != null) near[v] = pane[paneGrid.Nearest(pts[v * 3], pts[v * 3 + 1], pts[v * 3 + 2])];
                         if (ctx.Panels != null) Panels.Add(ctx.Panels.Model, bone, pts[v * 3], pts[v * 3 + 1], pts[v * 3 + 2]);
                     }
                 }
@@ -394,6 +413,8 @@ namespace Czft
                     {
                         // no bone of the car for it: it hangs on the body and does not glow for another lamp
                         if (!glass) for (int i = 0; i < q.Verts; i++) forced[start[k] + i] = ctx.Still;
+                        // (a glass with no lamp glass of the car to look like is folded away: the lamp's own face shows)
+                        else for (int i = 1; i < q.Verts; i++) { int v = start[k] + i, v0 = start[k]; pts[v * 3] = pts[v0 * 3]; pts[v * 3 + 1] = pts[v0 * 3 + 1]; pts[v * 3 + 2] = pts[v0 * 3 + 2]; }
                         ctx.LampsOff += q.Verts;
                         if (ctx.Log != null) ctx.Log("   lamp " + own + ": this car has no bone for it on the body");
                         continue;
@@ -414,7 +435,10 @@ namespace Czft
                             // the car's vertices of this lamp in this part, else of a lamp of its kind
                             var idx = new List<int>();
                             for (int s = 0; s < p.Count; s++) if (bonesNow[s] == bone) idx.Add(s);
-                            if (idx.Count == 0)
+                            // (a lamp's glass with none of this lamp's glass in the part would take another lamp's: a rear
+                            // lamp under the smoked glass of the middle brake lamp. Left as none: the piece is folded away
+                            // below and the lamp's own face shows)
+                            if (idx.Count == 0 && !glass)
                                 for (int s = 0; s < p.Count; s++)
                                     if (bonesNow[s] >= 0 && bonesNow[s] < ctx.Names.Count && Lamps.Kind(ctx.Names[bonesNow[s]]) == Lamps.Kind(ctx.Names[bone])
                                         && ctx.Names[bonesNow[s]].EndsWith("_glass") == glass) idx.Add(s);
@@ -431,7 +455,11 @@ namespace Czft
                             }
                             lampFrom[bone] = from = new KeyValuePair<int[], Grid>(idx.ToArray(), lg); lampBox[bone] = lb;
                         }
-                        if (from.Value == null) continue;
+                        if (from.Value == null)
+                        {
+                            if (glass) { int v0 = start[k]; pts[v * 3] = pts[v0 * 3]; pts[v * 3 + 1] = pts[v0 * 3 + 1]; pts[v * 3 + 2] = pts[v0 * 3 + 2]; }
+                            continue;
+                        }
                         Box3 sb = lampBox[bone];
                         var m = new double[3];
                         for (int a = 0; a < 3; a++)
@@ -684,6 +712,11 @@ namespace Czft
             var geoms = Zft.AllGeometries(r, dr);
             var stock = geoms.Select(g => new KeyValuePair<Geometry, Part>(g, Part.Read(r, g))).ToList();
             var ctx = new Ctx { Names = names, Log = log, Bones = Zft.Bones(r, dr), Panels = panels };
+            LiverySurface livery = LiverySurface.Of(stock);
+            string shotDir = Environment.GetEnvironmentVariable("CZFT_LIVERY_SHOT");
+            List<double[]> shots = string.IsNullOrEmpty(shotDir) || livery == null ? null : new List<double[]>();
+            if (shots != null) LiverySurface.Shot(System.IO.Path.Combine(shotDir, "game-" + stock.Count + ".png"), livery.Own());
+            if (log != null && livery != null) log(" liveries: " + livery.Count + " triangles of the game car wear them");
             BayPlan bay = Bay.Plan(stock.Where(gp => gp.Key.Lod == 0).Select(gp => gp.Value), ctx.Bones, pieces);
             foreach (var gp in stock)
             {
@@ -847,6 +880,50 @@ namespace Czft
                 foreach (string t in spec.Targets) flatOf[t] = one;
                 if (log != null) log(string.Format(" flat texture place from part {0} at {1:0.00} {2:0.00} {3:0.00}", spec.From, sp.Points[best * 3], sp.Points[best * 3 + 1], sp.Points[best * 3 + 2]));
             }
+            // the game car's vertices of each panel that moves, part by part
+            var panelAll = new Dictionary<string, List<int>>(); var panelPart = new Dictionary<string, Part>();
+            foreach (var gp in stock)
+            {
+                Part sp = gp.Value; int[] bb = sp.BonesAny();
+                if (bb == null || !sp.Slots.ContainsKey(24) || sp.Slots[24].Size != 4 || !Texturing.Generic(Zft.ShaderHash(r, dr, gp.Key.Shader))) continue;
+                // (the outer skin has all four sets of coordinates; the door shuts and the trim, with other numbers, do not)
+                if (!new[] { 28, 29, 30, 31 }.All(sp.Slots.ContainsKey)) continue;
+                var of = new Dictionary<string, List<int>>();
+                for (int k = 0; k < sp.Count; k++)
+                {
+                    if (bb[k] >= names.Count || !Fitting.Panel.IsMatch(names[bb[k]])) continue;
+                    // (the panel's skin hangs on the hinge bone in one car and on its _mesh bone in another)
+                    string pn = Fitting.PanelName(names[bb[k]]);
+                    List<int> l; if (!of.TryGetValue(pn, out l)) of[pn] = l = new List<int>();
+                    l.Add(k);
+                }
+                // (a panel of the model may be drawn by another part than the game car's own: the bonnet with the doors)
+                // (of a panel only the vertices with the number most of it carries: a strip of trim along its foot has
+                // another, and would paint a patch of the model's panel as trim)
+                foreach (string pk in of.Keys.ToList())
+                {
+                    byte top = of[pk].GroupBy(k => sp.Raw[24][k * 4 + 3]).OrderByDescending(g => g.Count()).First().Key;
+                    // (and of those, the ones whose other three bytes are not all zero: seen in the game, a panel's vertex
+                    // with the number alone takes neither the panel's material nor a patterned paint job)
+                    of[pk] = of[pk].Where(k => sp.Raw[24][k * 4 + 3] == top).ToList();
+                }
+                foreach (var e in of)
+                    if (!panelAll.ContainsKey(e.Key) || panelAll[e.Key].Count < e.Value.Count)
+                    {
+                        // (kept apart: the part itself is filled anew below)
+                        bool s25 = sp.Slots.ContainsKey(25) && sp.Slots[25].Size == 4;
+                        var snap = new Part { Points = new double[e.Value.Count * 3] };
+                        var r24 = new byte[e.Value.Count * 4]; var r25 = s25 ? new byte[e.Value.Count * 4] : null;
+                        for (int k = 0; k < e.Value.Count; k++)
+                        {
+                            Array.Copy(sp.Points, e.Value[k] * 3, snap.Points, k * 3, 3);
+                            Buffer.BlockCopy(sp.Raw[24], e.Value[k] * 4, r24, k * 4, 4);
+                            if (s25) Buffer.BlockCopy(sp.Raw[25], e.Value[k] * 4, r25, k * 4, 4);
+                        }
+                        snap.Raw[24] = r24; if (s25) snap.Raw[25] = r25;
+                        panelAll[e.Key] = Enumerable.Range(0, e.Value.Count).ToList(); panelPart[e.Key] = snap;
+                    }
+            }
             var byPart = new Dictionary<string, List<Piece>>();
             foreach (var q in pieces)
             {
@@ -883,9 +960,14 @@ namespace Czft
                 if (byPart.TryGetValue(key, out mine))
                 {
                     if (log != null) log(" part " + key);
+                    if (log != null && Environment.GetEnvironmentVariable("CZFT_PIECES") != null)
+                        foreach (var q in mine) log(string.Format("    piece {0} | {1} | {2} | bone {3} | rigid {4} | {5} tris | image {6}", q.Name, q.Role, q.Texture, q.Bone, q.Rigid, q.Tris, q.Image));
                     // drawn with the model's own pictures: every piece in it has one
                     bool logos = tex != null && mine.All(q => q.Role == "decal");
                     bool own = logos || (sheetMat >= 0 && Texturing.Holds(p) && mine.All(q => q.Image >= 0 && q.Role != "decal"));
+                    // the model's lamp faces keep the part's glowing material, which takes the sheet as its picture and as what glows
+                    uint shOf = Zft.ShaderHash(r, dr, gp.Key.Shader);
+                    bool glow = own && !logos && ((mine.All(q => q.Role == "emissive") && shOf == Texturing.Glowing) || (mine.All(q => q.Role == "lightinner" || q.Role == "emissive") && shOf == Texturing.Lamp));
                     if (own) foreach (var q in mine) tex.Sheet.Apply(q);
                     Fill(p, mine, ctx);
                     used++;
@@ -902,10 +984,10 @@ namespace Czft
                             }
                         p.Raw[28] = uv;
                         // the logos keep their part's see-through material; the rest take the plain picture one
-                        if (!logos) Zft.Put16(d, r.Ptr(gp.Key.ModelAt + 0x20) + gp.Key.Index * 2, sheetMat);
-                        drawn.Add(logos ? gp.Key.Shader : sheetMat);
+                        if (!logos && !glow) Zft.Put16(d, r.Ptr(gp.Key.ModelAt + 0x20) + gp.Key.Index * 2, sheetMat);
+                        drawn.Add(logos || glow ? gp.Key.Shader : sheetMat);
                         tex.Parts++;
-                        if (log != null) log(logos ? "   the model's logos, drawn with its pictures" : "   drawn with the model's pictures");
+                        if (log != null) log(logos ? "   the model's logos, drawn with its pictures" : glow ? "   the model's lamps, glowing with its pictures" : "   drawn with the model's pictures");
                         continue;
                     }
                     Dictionary<int, byte[]> fl;
@@ -917,6 +999,64 @@ namespace Czft
                             for (int i = 0; i < p.Count; i++) Buffer.BlockCopy(sb.Value, 0, all, i * sb.Value.Length, sb.Value.Length);
                             p.Raw[sb.Key] = all;
                         }
+                    bool twinPainted = true;       // vertices made twice at seams are all of the painted skin
+                    if (livery != null && LiverySurface.Has(p))
+                    {
+                        int at = 0, laid = 0, twice = 0;
+                        {
+                            // (the roof first: the vertices made twice at seams then carry it too)
+                            var skin = new bool[p.Count]; int sat = 0;
+                            foreach (var q in mine) { if (q.Role == "paint" && q.Rigid == null) for (int i = 0; i < q.Verts && sat + i < skin.Length; i++) skin[sat + i] = true; sat += q.Verts; }
+                            int roofed = livery.RoofByShape(p, skin);
+                            if (log != null && roofed > 0) log("   roof: " + roofed + " vertices of the model's roof carry the roof's paint number");
+                        }
+                        foreach (var q in mine)
+                        {
+                            if (q.Role == "paint" || q.Role == "paintdoor")
+                            {
+                                // a panel with a paint number of its own takes its places from the game car's same panel:
+                                // the number and the places go together (the boot's number with the bumper's places under
+                                // it is painted plain)
+                                int only = -1; Part pp;
+                                if (q.Rigid != null && panelPart.TryGetValue(Fitting.PanelName(q.Rigid.StartsWith("bone:") ? q.Rigid.Substring(5) : q.Rigid), out pp)) only = pp.Raw[24][3];
+                                twice += livery.Lay(p, at, q.Verts, only); laid += q.Verts;
+                            }
+                            at += q.Verts;
+                        }
+                        if (laid > 0) twice += LiverySurface.RoofEdges(p);
+                        if (laid > 0 && shots != null) shots.AddRange(LiverySurface.Of(p));
+                        if (log != null && laid > 0) log(string.Format("   liveries: {0} vertices take their place on the game car's livery pictures ({1} made twice at seams)", laid, twice));
+                    }
+                    // The bonnet, the boot and each door are painted on their own by the numbers their vertices carry
+                    // (slots 24 and 25: the panel's number, and its zone). A vertex of the model on such a bone takes
+                    // them from the game car's nearest vertex of that same panel, whatever panel lies nearest in space.
+                    if (panelAll.Count > 0 && Texturing.Generic(Zft.ShaderHash(r, dr, gp.Key.Shader)) && p.Slots.ContainsKey(20) && p.Slots.ContainsKey(24) && p.Slots[24].Size == 4)
+                    {
+                        int[] nowBones = MainBones(p.Slots[20].Size, p.Raw[20], p.Count); int set = 0; var per = new Dictionary<string, int>();
+                        // (only what is painted: the body's and the doors' skin)
+                        var painted = new bool[p.Count]; int pat = 0;
+                        foreach (var q in mine) { if (q.Role == "paint" || q.Role == "paintdoor") for (int i = 0; i < q.Verts; i++) painted[pat + i] = true; pat += q.Verts; }
+                        for (int i = 0; nowBones != null && i < p.Count; i++)
+                        {
+                            List<int> of;
+                            if (i < pat ? !painted[i] : !twinPainted) continue;
+                            if (nowBones[i] >= names.Count || !Fitting.Panel.IsMatch(names[nowBones[i]]) || !panelAll.TryGetValue(Fitting.PanelName(names[nowBones[i]]), out of)) continue;
+                            Part sp = panelPart[Fitting.PanelName(names[nowBones[i]])];
+                            bool with25 = p.Slots.ContainsKey(25) && p.Slots[25].Size == 4 && sp.Raw.ContainsKey(25);
+                            int best = of[0]; double bd = double.MaxValue;
+                            foreach (int k in of)
+                            {
+                                double dx = sp.Points[k * 3] - p.Points[i * 3], dy = sp.Points[k * 3 + 1] - p.Points[i * 3 + 1], dz = sp.Points[k * 3 + 2] - p.Points[i * 3 + 2];
+                                double dd = dx * dx + dy * dy + dz * dz;
+                                if (dd < bd) { bd = dd; best = k; }
+                            }
+                            Buffer.BlockCopy(sp.Raw[24], best * 4, p.Raw[24], i * 4, 4);
+                            if (with25) Buffer.BlockCopy(sp.Raw[25], best * 4, p.Raw[25], i * 4, 4);
+                            set++;
+                            string pnm = Fitting.PanelName(names[nowBones[i]]); int had; per.TryGetValue(pnm, out had); per[pnm] = had + 1;
+                        }
+                        if (log != null && set > 0) log("   panels: " + set + " vertices carry their own panel's paint numbers (" + string.Join(", ", per.Select(e => e.Key + " " + e.Value).ToArray()) + ")");
+                    }
                 }
                 else if (!keep.Contains(key)) p.Clear();
                 else
@@ -956,10 +1096,21 @@ namespace Czft
                 p.Tris = new[] { 0, 1, 2 };
                 p.Count = 3;
             }
+            if (shots != null && shots.Count > 0) LiverySurface.Shot(System.IO.Path.Combine(shotDir, "model-" + stock.Count + ".png"), shots);
             if (ctx.Cage != null && log != null) log(string.Format(" crash cage: {0} new vertices in their bone's cells, {1} outside them and bound to the nearest point, {2} ride a bone the cage does not hold", ctx.InCage, ctx.Outside, ctx.Riding));
             if (log != null && ctx.LampLookFixed > 0) log(" body vertices that had taken a lamp's look: " + ctx.LampLookFixed + " (given the body's)");
             return Zft.Rebuild(d, virt, ref rsc, stock, out boxLo, out boxHi);
         }
+    }
+
+    static class Fitting
+    {
+        public static readonly Regex Window = new Regex(@"^window_[lr][fr]$");
+        // The door a window is in (GTA V and the game name them alike: l = the driver's side).
+        public static string DoorOf(string window) { return "door_" + (window[7] == 'l' ? "dside_" : "pside_") + window[8]; }
+        public static string PanelName(string bone) { return bone.Replace("_mesh", ""); }
+        // Panels the garage paints on their own: the bonnet, the boot and the doors.
+        public static readonly Regex Panel = new Regex(@"^(bonnet(_?mesh)?|boot(_?mesh)?|door_[dp]side_[fr])$");
     }
 
     // The model's own pictures for a build: the sheet, and the game's picture it takes the place of.
@@ -967,7 +1118,7 @@ namespace Czft
     {
         // The shader that draws one plain picture ("standard_vehicle"), and the names of its picture and of its
         // surface relief; the game's flat relief.
-        public const uint Plain = 0x412da645, Diffuse = 0xc8e8c282, Bump = 0x1e77bf4c;
+        public const uint Plain = 0x412da645, Diffuse = 0xc8e8c282, Bump = 0x1e77bf4c, Glowing = 0x29648098, Emissive = 0x8e0d63ee, Lamp = 0x03b27476;
         const ulong FlatBump = 0xad54f974b44dd962;
         public Sheet Sheet; public ulong Carrier;
         public int Parts;               // the parts drawn with the sheet in the file just built
@@ -989,11 +1140,11 @@ namespace Czft
             for (int k = 0; k < n; k++)
             {
                 uint name = r.U32(list + 8 + k * 8);
-                if (name != Diffuse && name != Bump) continue;
+                if (name != Diffuse && name != Bump && name != Emissive) continue;
                 int rec = r.Ptr(records + (int)r.U32(list + 12 + k * 8) * 2);
                 int entry = rec < 0 ? -1 : r.Ptr(rec + 0x30);
                 if (entry < 0) continue;
-                Zft.Put64(d, entry + 8, name == Diffuse ? carrier : FlatBump);
+                Zft.Put64(d, entry + 8, name == Bump ? FlatBump : carrier);
             }
         }
     }

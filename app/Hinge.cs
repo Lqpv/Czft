@@ -165,6 +165,13 @@ namespace Czft
                 placed[root] = true;
                 Local(r, dr, rest, bones, root, delta, 1);
             }
+            // a door's window and the bone that winds it go with the door's bone: the game puts them under the door by
+            // the car's own measure, not by what the skeleton says, so that measure must stay the car's own
+            for (int b = 0; b < n; b++)
+            {
+                int par = bones[b].Parent;
+                if (par >= 0 && shift[par] != null && shift[b] == null && bones[b].Name.StartsWith("window_")) shift[b] = shift[par];
+            }
             // a bone straight under a moved one stays where it stands
             for (int b = 0; b < n; b++)
             {

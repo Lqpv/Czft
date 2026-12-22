@@ -60,7 +60,8 @@ namespace Czft
             else if (bone == "headlight_r") w.Add("headlight_hi_r");
             else if (bone == "indicator_lf") w.Add("indicator_lm");
             else if (bone == "indicator_rf") w.Add("indicator_rm");
-            return glass ? w.Select(x => x + "_glass").ToArray() : w.ToArray();
+            // (a lamp's glass is named either way: headlight_l_glass, taillight_glass_l)
+            return glass ? w.SelectMany(x => new[] { x + "_glass", Word(x) + "_glass" + Tail(x) }).Distinct().ToArray() : w.ToArray();
         }
 
         // The light a lamp throws. A car's record (CarRecord.cs) lists its lights in 64-byte rows: the place (three
@@ -73,6 +74,7 @@ namespace Czft
             public Dictionary<string, Box3> Model;                                           // the model's lamps, by its lamp bone
             public Dictionary<string, double[]> Bones = new Dictionary<string, double[]>();  // the game car's lamp bones, where they stood
             public List<Piece> Pieces;                                                       // the whole model, as fitted
+            public List<double[]> PlateLamps = new List<double[]>();                         // the plate lamps that moved: where each stood, and by how much
             public Action<string> Log;
         }
 
@@ -121,6 +123,15 @@ namespace Czft
             {
                 double x = BitConverter.ToSingle(d, at), y = BitConverter.ToSingle(d, at + 4), z = BitConverter.ToSingle(d, at + 8);
                 if (x == 0 && y == 0 && z == 0) continue;
+                // the light of a plate lamp goes with its lamp
+                double[] pl = plan.PlateLamps.FirstOrDefault(q => Math.Sqrt((q[0] - x) * (q[0] - x) + (q[1] - y) * (q[1] - y) + (q[2] - z) * (q[2] - z)) < 0.12);
+                if (pl != null)
+                {
+                    Zft.PutF(d, at, x + pl[3]); Zft.PutF(d, at + 4, y + pl[4]); Zft.PutF(d, at + 8, z + pl[5]); Zft.PutF(d, at + 12, x + pl[3]);
+                    moved++;
+                    if (plan.Log != null) plan.Log(string.Format(" light of a plate lamp: {0:0.000} {1:0.000} {2:0.000} -> {3:0.000} {4:0.000} {5:0.000}", x, y, z, x + pl[3], y + pl[4], z + pl[5]));
+                    continue;
+                }
                 // the lamp it is the light of: the game car's nearest lamp bone
                 string bone = null; double near = 0.2;
                 bool reversing = BitConverter.ToUInt32(d, at + 56) == Reversing;
@@ -149,6 +160,8 @@ namespace Czft
         {
             LightPlan plan = Plan;
             if (plan == null || plan.Model == null || plan.Model.Count == 0 || rows == null || rows.Length < 16) return null;
+            // the model's own lamp faces glow with their picture: nothing of the game car's is laid over them
+            if (plan.Pieces != null && plan.Pieces.Any(q => q.Role == "emissive" && q.Image >= 0 && BoneOf(q) != null)) return null;
             int n = rows.Length / 16;
             var runs = new List<int[]>();
             int from = 0;

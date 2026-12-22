@@ -71,6 +71,18 @@ const NONE: u32 = 0x1_FFFF;
 /// The player's object, read by the maker without a check: null before the world is there.
 const PLAYER: usize = 0xAB5_6E38;
 
+/// A car's object by its handle (`ecx`), or null; and the script's own name (16 bytes at `rdx`) for an
+/// object (`rcx`; `r8d` 2), which is what the scripts' routines take.
+const OBJECT: usize = 0x4DD_0BD0;
+const OBJECT_HEAD: [u8; 8] = [0x89, 0xC8, 0x25, 0xFF, 0xFF, 0x01, 0x00, 0x3D];
+const SCRIPT_NAME: usize = 0x2A_6520;
+const SCRIPT_NAME_HEAD: [u8; 8] = [0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC];
+/// The scripts' "put this ped in this vehicle" (ped, vehicle, seat: -1 the driver's).
+const INTO: usize = 0x4BF_8EA0;
+const INTO_HEAD: [u8; 8] = [0x56, 0x48, 0x83, 0xEC, 0x40, 0x83, 0x79, 0x10];
+/// How long the game may take to make the car before the player is left outside it.
+const SEAT_PATIENCE: std::time::Duration = std::time::Duration::from_secs(6);
+
 const ROWS: usize = 9;
 const VK_BACK: i32 = 0x08;
 const VK_RETURN: i32 = 0x0D;
@@ -100,8 +112,77 @@ struct Turn {
     request: u16,
     since: Option<std::time::Instant>,
     looked: Option<std::time::Instant>,
+    /// A car was asked of the game: the player goes in it when it is there.
+    seat: Option<std::time::Instant>,
 }
-static mut TURN_STATE: Turn = Turn { request: 0, since: None, looked: None };
+static mut TURN_STATE: Turn = Turn { request: 0, since: None, looked: None, seat: None };
+/// A car is waited for, to seat the player in.
+static SEATING: AtomicBool = AtomicBool::new(false);
+/// This turn is our own call of the hooked routine.
+static INSIDE: AtomicBool = AtomicBool::new(false);
+/// `seat=off` in menu.txt: the car is left before the player, as the game's cheats do.
+static SEAT: AtomicBool = AtomicBool::new(true);
+
+/// The game's context of a script routine's call.
+#[repr(C)]
+struct Native {
+    args: *mut u64,
+    ret: *mut u64,
+    argc: i32,
+    _rest: [u8; 0x2c],
+}
+
+/// A script routine of the game called as the running script.
+///
+/// # Safety
+/// `at` is the routine's address in the game's image, and this is a script's turn.
+unsafe fn native(at: usize, args: &mut [u64]) -> [u64; 4] {
+    let mut ret = [0u64; 4];
+    let mut ctx = Native { args: args.as_mut_ptr(), ret: ret.as_mut_ptr(), argc: args.len() as i32, _rest: [0; 0x2c] };
+    // SAFETY: the caller's promise; the context is laid out as the game's.
+    unsafe {
+        let f: unsafe extern "C" fn(*mut Native) = std::mem::transmute(at);
+        f(&mut ctx);
+    }
+    ret
+}
+
+/// The player into the driver's seat of the car the game just made, once it is there. True when done with
+/// it (seated, or given up).
+///
+/// # Safety
+/// On the game's turn, the routines at their known places.
+unsafe fn seat(base: usize, since: std::time::Instant) -> bool {
+    // SAFETY: the caller's promise.
+    unsafe {
+        let last = ((base + LAST) as *const u32).read_unaligned();
+        let object: unsafe extern "C" fn(u32) -> usize = std::mem::transmute(base + OBJECT);
+        let car = if last & NONE == NONE { 0 } else { object(last) };
+        if car == 0 {
+            if since.elapsed() > SEAT_PATIENCE {
+                log("car list: the car did not show up in time: the player stays outside");
+                return true;
+            }
+            return false;
+        }
+        let mut name = [0u64; 2];
+        let script_name: unsafe extern "C" fn(usize, *mut [u64; 2], u32) = std::mem::transmute(base + SCRIPT_NAME);
+        script_name(car, &mut name, 2);
+        if name[0] == 0 {
+            log("car list: the car has no name for the scripts: the player stays outside");
+            return true;
+        }
+        INSIDE.store(true, Relaxed);
+        let ped = native(base + TURN, &mut [0; 2]);
+        INSIDE.store(false, Relaxed);
+        if ped[0] == 0 {
+            return true;
+        }
+        native(base + INTO, &mut [ped[0], ped[1], name[0], name[1], 0xFFFF_FFFF, 0]);
+        log("car list: the player was put in the driver's seat");
+        true
+    }
+}
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
@@ -141,6 +222,9 @@ pub fn load(dir: &Path) -> bool {
             log("car list: turned off (menu.txt)");
             return false;
         }
+        if line.eq_ignore_ascii_case("seat=off") {
+            SEAT.store(false, Relaxed);
+        }
         if let Some(key) = line.strip_prefix("key=").and_then(|k| usize::from_str_radix(k.trim().trim_start_matches("0x"), 16).ok()) {
             if (1..0xFF).contains(&key) {
                 KEY.store(key, Relaxed);
@@ -172,6 +256,11 @@ pub unsafe fn install(base: usize, size: usize) {
             && crate::bytes_are(base, size, LOADED, &LOADED_HEAD)
             && crate::bytes_are(base, size, DROP, &DROP_HEAD)
     };
+    // SAFETY: inside the mapped image.
+    if !unsafe { crate::bytes_are(base, size, OBJECT, &OBJECT_HEAD) && crate::bytes_are(base, size, SCRIPT_NAME, &SCRIPT_NAME_HEAD) && crate::bytes_are(base, size, INTO, &INTO_HEAD) } {
+        SEAT.store(false, Relaxed);
+        log("car list: the game's seat routines are not where they are known: cars come empty");
+    }
     if !known || LAST + 4 > size || PLAYER + 8 > size || ASK_TAG + 8 > size {
         log("car list: the game's code is not where it is known: no list");
         return;
@@ -189,7 +278,7 @@ pub unsafe fn install(base: usize, size: usize) {
 
 /// On the game's turn: the model asked for is requested, and once it is loaded the car is made.
 unsafe extern "C" fn on_turn(_regs: *mut Regs) {
-    if WANT.load(Relaxed) == 0 && LOADING.load(Relaxed) == 0 {
+    if INSIDE.load(Relaxed) || (WANT.load(Relaxed) == 0 && LOADING.load(Relaxed) == 0 && !SEATING.load(Relaxed)) {
         return;
     }
     let base = BASE.load(Relaxed);
@@ -234,6 +323,18 @@ unsafe extern "C" fn on_turn(_regs: *mut Regs) {
             SAID.store(3, Relaxed);
             log(&format!("car list: asked the game to load {asked:#018x} (model {model:#x})"));
         }
+        if let Some(asked) = state.seat {
+            if state.looked.is_some_and(|t| t.elapsed().as_millis() < 50) {
+                return;
+            }
+            state.looked = Some(std::time::Instant::now());
+            // a quarter of a second for the car to stand before the player goes in
+            if asked.elapsed().as_millis() > 250 && seat(base, asked) {
+                state.seat = None;
+                SEATING.store(false, Relaxed);
+            }
+            return;
+        }
         let name = LOADING.load(Relaxed);
         let Some(since) = state.since.filter(|_| name != 0) else { return };
         // the scripts ask who the player is many times a frame: one look every 50 ms is plenty
@@ -256,6 +357,10 @@ unsafe extern "C" fn on_turn(_regs: *mut Regs) {
         make(name);
         log(&format!("car list: {name:#018x} loaded after {} ms, the game was asked to make it", since.elapsed().as_millis()));
         drop_request(state);
+        if SEAT.load(Relaxed) {
+            state.seat = Some(std::time::Instant::now());
+            SEATING.store(true, Relaxed);
+        }
         SAID.store(1, Relaxed);
     }
 }

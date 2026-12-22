@@ -80,11 +80,16 @@
 
 شغّل **«سيارة جديدة»** قبل ما تضغط «حوّل وركّب»، وموترك ينضاف للعبة كسيارة مستقلة باسمها: سيارة اللعبة اللي اخترتها تبقى مثل ما هي، وموترك ياخذ منها المكينة والعجلات والقيادة فقط. تنحط ملفاته في `mods\carloader\new`.
 
-- **تطلّعها من داخل اللعبة:** اضغط `F4` وتطلع قائمة بسياراتك الجديدة بأسمائها، اختار وحدة وتجيك.
-- **أنوارها منها:** لمبات سيارة اللعبة ما تطلع عليها، وأشرطة الـ LED حقت سيارة اللعبة (إذا لها) تنتقل للمبات موترك الخلفية.
+- **تطلّعها من داخل اللعبة:** اضغط `F4` وتطلع قائمة بسياراتك الجديدة بأسمائها، اختار وحدة وتطلع وأنت راكبها. الزر يتغيّر من إعدادات البرنامج (الترس)، ومنها بعد تطفي الركوب أو القائمة كلها. يتغيّر من التشغيل الجاي للعبة.
+- **أنوارها منها:** لمبات سيارة اللعبة ما تطلع عليها، واللمبات الخلفية ونور اللوحة تشتغل في مكانها على موترك، وأشرطة الـ LED حقت سيارة اللعبة (إذا لها) تنتقل للمبات موترك الخلفية.
+- **الكراج:** الملصقات (livery) تجي في مكانها على موترك، والكبوت ياخذ صبغ الكراج، وزجاج الأبواب زجاج اللعبة فينزل ويتضلل. هذا الجزء لسه يتحسن وما يضبط على كل موتر.
 - **«عدّل»** في صفحة «سياراتي المركّبة» يفتح الموتر بنفس إعداداته عشان تغيّر وتركّب من جديد.
 
-**في المعاينة** تقدر قبل التركيب: تشوف سيارة اللعبة لحالها ووش يبقى من قطعها، تحذف أي قطعة منها بضغطة، تسحب النقط الخضراء تعدّل التصادم، تغيّر حجم الموتر، وتنزّل أو ترفع المكينة.
+**البرنامج محرر بثلاث أعمدة:** الأقسام يمين (الموتر، سيارة اللعبة، المقاس والاتجاه، لوحة الأرقام، التصادم، قطع سيارة اللعبة، الفحص)، والمعاينة في النص، وإعدادات القسم يسار. المعاينة تعرض الموتر بصوره الحقيقية وتختار لون صبغه: الزر اليسار يلف، اليمين يحرّك، العجلة تقرّب، وضغطتين توسّط.
+
+**قبل التركيب** تقدر: تشوف سيارة اللعبة لحالها ووش يبقى من قطعها، تحذف أي قطعة منها بضغطة، تسحب النقط الخضراء تعدّل التصادم، تغيّر حجم الموتر، وتنزّل أو ترفع المكينة.
+
+**لوحة الأرقام:** في قسمها تنرسم اللوحة على موترك وتحطها وين ما تبي: اسحبها، أو اسحب أسهمها الثلاثة، أو بأزرار السنتي، أو بأسهم الكيبورد (مع Shift خمسة سنتي). وخيار «تلصق على جسم الموتر» يخليها تجلس على السطح لحالها.
 
 **ملف الصور (ytd):** إذا الموتر من GTA V يسألك البرنامج عن ملف صوره، وتختاره من أي مجلد وبأي اسم. إذا كان جنب الموتر بنفس اسمه ياخذه من نفسه.
 
@@ -216,11 +221,16 @@ own files, the way car packs that rewrite the game's files do.
 
 Turn on **«سيارة جديدة»** (new car) before you press convert and install, and your model is added to the game as a car of its own, under its own name: the game car you picked stays as it is, and your model takes only its engine, wheels and handling. Its files go to `mods\carloader\new`.
 
-- **Spawn it in the game:** press `F4` for a list of your new cars by name, and pick one.
-- **Its own lamps:** the game car's lamps do not show on it, and the game car's LED strips (when it has them) are moved onto your model's rear lamps.
+- **Spawn it in the game:** press `F4` for a list of your new cars by name, and pick one: it comes with you in the driver's seat. The key is changed in the program's settings (the gear), where the seating or the whole list can also be turned off. It applies from the next start of the game.
+- **Its own lamps:** the game car's lamps do not show on it, the rear lamps and the plate lamp work at their place on your model, and the game car's LED strips (when it has them) are moved onto your model's rear lamps.
+- **The garage:** liveries sit where they should on your model, the bonnet takes the garage's paint, and the door glass is the game's own, so it rolls down and takes tint. This part is still being improved and does not come out right on every model.
 - **«عدّل»** (edit) on the installed cars page opens the model again with the settings it was made with.
 
-**In the preview**, before installing, you can: look at the game car alone and at what is left of it, delete any of its parts with a click, drag the green points to change the collision, change the model's size, and lower or raise the engine.
+**The program is an editor in three columns:** the sections on the right (model, game car, size and direction, number plate, collision, game-car pieces, check), the preview in the middle, and the chosen section's settings on the left. The preview shows the model with its own pictures and a paint colour you pick: left button turns, right button moves, the wheel zooms, a double click centres.
+
+**Before installing** you can: look at the game car alone and at what is left of it, delete any of its parts with a click, drag the green points to change the collision, change the model's size, and lower or raise the engine.
+
+**The number plate:** its section draws the plate on your model and you put it where you like: drag it, drag one of its three arrows, use the centimetre buttons, or the arrow keys (five centimetres with Shift). "Stick to the body" keeps it on the surface by itself.
 
 **The pictures file (ytd):** for a GTA V model the program asks for its pictures file, from any folder and under any name. One beside the model with the same name is taken by itself.
 

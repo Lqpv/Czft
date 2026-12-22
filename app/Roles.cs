@@ -87,7 +87,9 @@ namespace Czft
                 double[] c;
                 bool textured = !Regex.IsMatch(sh, @"paint[12](_|$)") && sh != "vehicle_shuts";
                 if (textured && m.Textures != null && m.Textures.TryGetValue(p.Texture ?? "", out c) && 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2] < 0.22) return "trim";
-                return door ? "paintdoor" : "paint";
+                // (a door's skin goes with the game car's doors; the bonnet's and the boot's with the body, where the game
+                // car has its own: a patterned paint job is not drawn on a boot that sits in the doors' part)
+                return door && p.Rigid.Contains("door") ? "paintdoor" : "paint";
             }
             if (Has(sh, InteriorShader))
             {
